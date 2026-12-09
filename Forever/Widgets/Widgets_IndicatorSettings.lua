@@ -3867,7 +3867,7 @@ local function CreateSetting_CheckButton6(parent)
     local widget
 
     if not settingWidgets["checkbutton6"] then
-        widget = Cell.CreateFrame("CellIndicatorSettings_CheckButton6", parent, 240, 56)
+        widget = Cell.CreateFrame("CellIndicatorSettings_CheckButton6", parent, 240, 60)
         settingWidgets["checkbutton6"] = widget
 
         widget.cb = Cell.CreateCheckButton(widget, "checkbutton6")
@@ -3944,6 +3944,7 @@ local function CreateSetting_CheckButton6(parent)
             widget.value2 = checked
             SetSafeTriStateCheckboxState(widget.cb2, widget.cb2.baseLabel, checked)
         end
+
     else
         widget = settingWidgets["checkbutton6"]
     end
@@ -7357,6 +7358,48 @@ local function CreateSetting_HighlightDebuffFilters(parent)
     return widget
 end
 
+--! 「来源」：虚弱灵魂专用两档下拉（我 / 任何玩家）。默认「我」。
+--! 没有复用 CastBy 是因为那是三档（我/其他人/任何人），"其他人"对这条减益没有意义。
+--! 第二档用单独的 L["AnyPlayer"] 而不是 L["Anyone"]：引擎那边 isFromPlayerOrPlayerPet
+--! 的语义是「任何玩家或其宠物」，副本怪 / 首领施放的减益会被排除，所以它不等于
+--! castBy 里那个「不限来源」的「任何人」，不能复用同一个键。
+--! 战场上不管这里选什么，引擎一律按「我」过滤（见 CombatAuraDisplay 的 weakenedSoul 分支）。
+local function CreateSetting_WeakenedSoulSource(parent)
+    local widget
+    if not settingWidgets["weakenedSoulSource"] then
+        widget = Cell.CreateFrame("CellIndicatorSettings_WeakenedSoulSource", parent, 240, 50)
+        settingWidgets["weakenedSoulSource"] = widget
+
+        widget.dropdown = Cell.CreateDropdown(widget, 245)
+        widget.dropdown:SetPoint("TOPLEFT", 5, -20)
+        widget.dropdown:SetItems({
+            {
+                ["text"] = L["AnyPlayer"] or "Any player",
+                ["value"] = "any",
+                ["onClick"] = function() widget.func("any") end,
+            },
+            {
+                ["text"] = L["Me"],
+                ["value"] = "me",
+                ["onClick"] = function() widget.func("me") end,
+            },
+        })
+
+        widget.label = widget:CreateFontString(nil, "OVERLAY", font_name)
+        widget.label:SetText(L["Source"])
+        widget.label:SetPoint("BOTTOMLEFT", widget.dropdown, "TOPLEFT", 0, 1)
+
+        function widget:SetFunc(func) widget.func = func end
+        function widget:SetDBValue(value) widget.dropdown:SetSelectedValue(value or "me") end
+    else
+        widget = settingWidgets["weakenedSoulSource"]
+    end
+    --! ⚠ 必须自己 Show：Cell.CreateIndicatorSettings 每次进来会先把所有缓存控件 Hide 掉，
+    --! 缺这一句就只有第一次打开能看到「来源」，之后永远不显示。
+    widget:Show()
+    return widget
+end
+
 local function CreateSetting_CastBy(parent)
     local widget
 
@@ -9055,6 +9098,7 @@ local builders = {
     ["dispelFilters"] = CreateSetting_DispelFilters,
     ["highlightDebuffFilters"] = CreateSetting_HighlightDebuffFilters,
     ["castBy"] = CreateSetting_CastBy,
+    ["weakenedSoulSource"] = CreateSetting_WeakenedSoulSource,
     -- ["showOn"] = CreateSetting_ShowOn,
     ["builtInAuraBlacklist"] = CreateSetting_AuraBlacklist,
     ["auras-picker"] = CreateSetting_AurasPicker,
@@ -9073,6 +9117,23 @@ local builders = {
     ["powerTextFilters"] = CreateSetting_RoleFilters,
 }
 
+--! 兜底占位控件：某个设置项创建失败时占住索引位，保证 widgetsTable 与 settingsTable 对齐。
+local function CreateSetting_Placeholder(parent, idx)
+    local key = "placeholder" .. tostring(idx)
+    local widget = settingWidgets[key]
+    if not widget then
+        widget = Cell.CreateFrame("CellIndicatorSettings_Placeholder", parent, 240, 1)
+        settingWidgets[key] = widget
+        function widget:SetDBValue() end
+        function widget:SetFunc() end
+        function widget:SetLocked() end
+    end
+    widget:Show()
+    return widget
+end
+
+local settingBuildErrors = {}
+
 function Cell.CreateIndicatorSettings(parent, settingsTable)
     settingsParent = parent
 
@@ -9084,51 +9145,64 @@ function Cell.CreateIndicatorSettings(parent, settingsTable)
         w:ClearAllPoints()
     end
 
-    -- return and show
-    for _, setting in pairs(settingsTable) do
+    --! 单个控件工厂失败不能连累整个面板：以前任何一处抛错/返回空，widgetsTable 的索引
+    --! 就会和 settingsTable 错开，后面的设置项绑到错误控件上，面板就只剩前几项。
+    local function buildSetting(setting)
         if builders[setting] then
-            tinsert(widgetsTable, builders[setting](parent))
+            return builders[setting](parent)
         elseif setting == "position" then
-            tinsert(widgetsTable, CreateSetting_Position(parent))
+            return CreateSetting_Position(parent)
         elseif setting == "position-noHCenter" then
-            tinsert(widgetsTable, CreateSetting_PositionNoHCenter(parent))
+            return CreateSetting_PositionNoHCenter(parent)
         elseif strfind(setting, "^frameLevel") then
-            tinsert(widgetsTable, CreateSetting_FrameLevel(parent))
+            return CreateSetting_FrameLevel(parent)
         elseif string.find(setting, "^num:") then
-            tinsert(widgetsTable, CreateSetting_Num(parent))
+            return CreateSetting_Num(parent)
         elseif string.find(setting, "^numPerLine:") then
-            tinsert(widgetsTable, CreateSetting_NumPerLine(parent))
+            return CreateSetting_NumPerLine(parent)
         elseif string.find(setting, "^font%-noOffset:") then
-            tinsert(widgetsTable, CreateSetting_FontNoOffset(parent))
+            return CreateSetting_FontNoOffset(parent)
         elseif string.find(setting, "^font") then
-            tinsert(widgetsTable, CreateSetting_Font(parent, string.match(setting, "^(font%d?):?.*$")))
+            return CreateSetting_Font(parent, string.match(setting, "^(font%d?):?.*$"))
         elseif string.find(setting, "^checkbutton%-thickness") then
-            tinsert(widgetsTable, CreateSetting_CheckButtonThickness(parent))
+            return CreateSetting_CheckButtonThickness(parent)
         elseif string.find(setting, "^checkbutton6") then
-            tinsert(widgetsTable, CreateSetting_CheckButton6(parent))
+            return CreateSetting_CheckButton6(parent)
         elseif string.find(setting, "^checkbutton5") then
-            tinsert(widgetsTable, CreateSetting_CheckButton5(parent))
+            return CreateSetting_CheckButton5(parent)
         elseif string.find(setting, "^checkbutton4") then
-            tinsert(widgetsTable, CreateSetting_CheckButton4(parent))
+            return CreateSetting_CheckButton4(parent)
         elseif string.find(setting, "^checkbutton3") then
-            tinsert(widgetsTable, CreateSetting_CheckButton3(parent))
+            return CreateSetting_CheckButton3(parent)
         elseif string.find(setting, "^checkbutton2") then
-            tinsert(widgetsTable, CreateSetting_CheckButton2(parent))
+            return CreateSetting_CheckButton2(parent)
         elseif string.find(setting, "^checkbutton") then
-            tinsert(widgetsTable, CreateSetting_CheckButton(parent))
+            return CreateSetting_CheckButton(parent)
         elseif setting == "auras" or setting == "debuffBlacklist" or setting == "dispelBlacklist" or setting == "targetedSpellsList"
         or setting == "customAoEHealings" or setting == "customDefensives" or setting == "customExternals" or setting == "customOffensives" or setting == "customCrowdControls" then
-            tinsert(widgetsTable, CreateSetting_Auras(parent, 1))
+            return CreateSetting_Auras(parent, 1)
         elseif setting == "auras2" or setting == "bigDebuffs" then
-            tinsert(widgetsTable, CreateSetting_Auras(parent, 2))
-        -- elseif setting == "cleuAuras" then
-        --     tinsert(widgetsTable, CreateSetting_CleuAuras(parent))
+            return CreateSetting_Auras(parent, 2)
         elseif string.find(setting, "^warning:") then
-            tinsert(widgetsTable, CreateSetting_Warning(parent))
+            return CreateSetting_Warning(parent)
         else -- tips
-            tinsert(widgetsTable, CreateSetting_Tips(parent, setting))
+            return CreateSetting_Tips(parent, setting)
         end
     end
 
+    local placeholderCount = 0
+    for _, setting in pairs(settingsTable) do
+        local ok, widget = pcall(buildSetting, setting)
+        if not ok or widget == nil then
+            placeholderCount = placeholderCount + 1
+            widget = CreateSetting_Placeholder(parent, placeholderCount)
+            local key = tostring(setting)
+            if not settingBuildErrors[key] then
+                settingBuildErrors[key] = true
+                F.Print("|cffff4040[Cell] 指示器设置项创建失败：|r" .. key .. " — " .. tostring(ok and "工厂返回空" or widget))
+            end
+        end
+        tinsert(widgetsTable, widget)
+    end
     return widgetsTable
 end

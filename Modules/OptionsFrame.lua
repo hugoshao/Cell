@@ -72,7 +72,7 @@ function F.UpdateCompatibilityTabWarnings()
 
     local aboutTooltip
     if report.hasWarnings then
-        aboutTooltip = "Open About > Compatibility to review old or unsupported settings."
+        aboutTooltip = "Type /cell diag for details, or use Reset in Options > About to restore defaults."
     end
 
     local indicatorsTooltip

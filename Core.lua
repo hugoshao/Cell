@@ -1427,22 +1427,22 @@ function SlashCmdList.CELL(msg, editbox)
 
     elseif command == "midnight" then
         if not Cell.isMidnight then
-            F.Print("Midnight tools are only available on Midnight builds.")
+            F.Print(L["Midnight tools are only available on Midnight builds."])
         elseif rest == "print" or rest == "status" then
             if F.PrintMidnightDiagnostics then
                 F.PrintMidnightDiagnostics()
             end
         elseif rest == "refresh" or rest == "versions" then
             if F.RequestVersionDiagnostics and F.RequestVersionDiagnostics() then
-                F.Print("Midnight sync diagnostics refresh requested.")
+                F.Print(L["Midnight sync diagnostics refresh requested."])
             else
-                F.Print("No group channel is available for Midnight sync diagnostics.")
+                F.Print(L["No group channel is available for Midnight sync diagnostics."])
             end
         elseif rest == "flush" then
             if F.FlushCommQueue and F.FlushCommQueue() then
-                F.Print("Midnight comm queue flushed.")
+                F.Print(L["Midnight comm queue flushed."])
             else
-                F.Print("Midnight comm queue is still blocked by restrictions.")
+                F.Print(L["Midnight comm queue is still blocked by restrictions."])
             end
         elseif rest == "cvars" or rest == "test" then
             if F.ShowMidnightTestCVars then
@@ -1454,25 +1454,25 @@ function SlashCmdList.CELL(msg, editbox)
 
     elseif command == "restrictions" then
         if not Cell.isMidnight then
-            F.Print("Restriction diagnostics are only available on Midnight builds.")
+            F.Print(L["Restriction diagnostics are only available on Midnight builds."])
         elseif F.PrintMidnightDiagnostics then
             F.PrintMidnightDiagnostics()
         end
 
     elseif command == "syncdiag" then
         if not Cell.isMidnight then
-            F.Print("Sync diagnostics are only available on Midnight builds.")
+            F.Print(L["Sync diagnostics are only available on Midnight builds."])
         elseif rest == "refresh" then
             if F.RequestVersionDiagnostics and F.RequestVersionDiagnostics() then
-                F.Print("Midnight sync diagnostics refresh requested.")
+                F.Print(L["Midnight sync diagnostics refresh requested."])
             else
-                F.Print("No group channel is available for Midnight sync diagnostics.")
+                F.Print(L["No group channel is available for Midnight sync diagnostics."])
             end
         elseif rest == "flush" then
             if F.FlushCommQueue and F.FlushCommQueue() then
-                F.Print("Midnight comm queue flushed.")
+                F.Print(L["Midnight comm queue flushed."])
             else
-                F.Print("Midnight comm queue is still blocked by restrictions.")
+                F.Print(L["Midnight comm queue is still blocked by restrictions."])
             end
         elseif rest == "print" then
             if F.PrintMidnightDiagnostics then
@@ -1496,11 +1496,11 @@ function SlashCmdList.CELL(msg, editbox)
         local midnightHelp = ""
         if Cell.isMidnight then
             midnightHelp = "\n"..
-                "|cFFFFB5C5/cell midnight|r: open Midnight Tools.\n"..
-                "|cFFFFB5C5/cell midnight cvars|r: show Midnight restriction test CVars.\n"..
-                "|cFFFFB5C5/cell syncdiag refresh|r: request version and sync diagnostics.\n"..
-                "|cFFFFB5C5/cell syncdiag flush|r: flush the queued Midnight comm messages.\n"..
-                "|cFFFFB5C5/cell restrictions|r: print the current Midnight restriction state."
+                "|cFFFFB5C5/cell midnight|r: "..L["open Midnight Tools."].."\n"..
+                "|cFFFFB5C5/cell midnight cvars|r: "..L["show Midnight restriction test CVars."].."\n"..
+                "|cFFFFB5C5/cell syncdiag refresh|r: "..L["request version and sync diagnostics."].."\n"..
+                "|cFFFFB5C5/cell syncdiag flush|r: "..L["flush the queued Midnight comm messages."].."\n"..
+                "|cFFFFB5C5/cell restrictions|r: "..L["print the current Midnight restriction state."]..""
         end
 
         F.Print(L["Available slash commands"]..":\n"..

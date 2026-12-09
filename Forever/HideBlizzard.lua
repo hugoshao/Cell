@@ -5,7 +5,6 @@ local L = Cell.L
 Cell.vars.editModeOpen = false
 
 local hardDisabled = false
-local partyMixinHooked = false
 local hiddenParent = CreateFrame("Frame", nil, UIParent)
 hiddenParent:SetAllPoints()
 hiddenParent:Hide()
@@ -84,12 +83,116 @@ local function ShouldParkTraditionalParty()
     return ShouldHideBlizzardParty() and IsTraditionalPartyStyleActive()
 end
 
+-- 12.x：把「使用团队风格的小队框体」打开之后，PartyFrame:ShouldShow() 返回 false，
+-- PartyFrame 和每个 PartyMemberFrame 都由暴雪自己 Hide()，屏幕上根本没有这棵树。
+-- 这种情况下 Cell 连 SetAlpha 都不该写：alpha 写入同样会给这棵树打上
+-- "tainted by 'Cell'"，而它自己的 OnEvent -> UpdateArt -> ToPlayerArt ->
+-- UnitFrame_SetUnit -> securecall -> UnitFrameHealthBar_Update 这条链还会照常跑
+-- （它不经过 UpdatePartyFrames，所以「把设置改成 1 就断掉报错」对这条链不成立），
+-- 一旦去比较 secret 的 maxValue 就报错，而且队员每掉线一次就再刷一批。
+-- 判据全部只读：ShouldShow() 是纯读（ShouldShowPartyFrames() + not
+-- UseRaidStylePartyFrames()），读不到就退回 UseRaidStylePartyFrames()；两者都读不到
+-- 才按「没交给暴雪」处理，保持旧行为。
+local traditionalHandedOffLogged = false
+local function TraditionalPartyHandedOff()
+    local pf = _G.PartyFrame
+    local handedOff
+    if pf and pf.ShouldShow then
+        local ok, show = pcall(pf.ShouldShow, pf)
+        if ok and type(show) == "boolean" then
+            handedOff = not show
+        end
+    end
+    if handedOff == nil then
+        local em = _G.EditModeManagerFrame
+        if em and em.UseRaidStylePartyFrames then
+            local ok, raidStyle = pcall(em.UseRaidStylePartyFrames, em)
+            if ok and type(raidStyle) == "boolean" then
+                handedOff = raidStyle
+            end
+        end
+    end
+    handedOff = handedOff == true
+    if handedOff and not traditionalHandedOffLogged then
+        traditionalHandedOffLogged = true
+        F.Debug("|cff888888[HideBlizzard]|r 传统小队框体已交给暴雪自己隐藏，Cell 不再写它的 alpha")
+    end
+    return handedOff
+end
+F.TraditionalPartyHandedOff = TraditionalPartyHandedOff
+
+-- 25：传统小队成员框体唯一的刷新入口是它自己的 OnEvent
+-- （GROUP_ROSTER_UPDATE / UNIT_CONNECTION / UNIT_ENTERED_VEHICLE ... -> UpdateArt ->
+-- ToPlayerArt -> UnitFrame_SetUnit -> securecall -> UnitFrameHealthBar_Update）。
+-- 「设置值=1」只断掉 PartyFrame:UpdatePartyFrames -> UpdateMember 那一条，断不掉这一条。
+-- 而这些框体在 handed-off 状态下由暴雪自己 Hide()，屏幕上根本不存在，事件留着毫无用处。
+-- 所以整批摘掉：没有 OnEvent -> UpdateArt 就没有 maxValue 比较，报错不再取决于 taint 从哪来。
+-- 只处理成员框体（五个报错栈全部从这里进），PartyFrame 自己的事件保持原样。
+-- 与「摘事件」的旧实现（第一版 25，StripTraditionalEvents）的区别：那次是在值=0 的机器上
+-- 摘的，暴雪仍从 GROUP_ROSTER_UPDATE -> UpdatePartyFrames -> UpdateMember 直连更新框体，
+-- 根本不经过 OnEvent，所以无效；现在是值=1（UpdatePartyFrames 走 Hide 分支）+ 摘 OnEvent，
+-- 两条路同时封死。
+local function StripTraditionalPartyMemberEvents()
+    if not TraditionalPartyHandedOff() then return end
+    -- RegisterEvent/UnregisterEvent 对受保护框体在战斗中受限，等下一次组队事件再摘。
+    if InCombatLockdown() then return end
+    local function strip(frame)
+        if not frame or FrameIsForbidden(frame) then return end
+        local ok, registered = pcall(function()
+            return frame.IsEventRegistered and frame:IsEventRegistered("GROUP_ROSTER_UPDATE")
+        end)
+        -- Setup 一定会注册这个事件；还注册着就说明是新 Setup 出来的，再摘一次。
+        -- 12.x 的 PartyMemberFrameTemplate 是无名模板，实例没有全局名，只能靠池/父框体字段拿；
+        -- IsEventRegistered 读不到（权限/版本差异）时按"还注册着"处理，宁可多摘一次。
+        if not ok or registered then
+            pcall(frame.UnregisterAllEvents, frame)
+        end
+    end
+    local pf = _G.PartyFrame
+    if pf then
+        if pf.PartyMemberFramePool then
+            pcall(function()
+                for memberFrame in pf.PartyMemberFramePool:EnumerateActive() do
+                    strip(memberFrame)
+                    strip(memberFrame.PetFrame)
+                end
+            end)
+        end
+        for i = 1, (_G.MAX_PARTY_MEMBERS or 4) do
+            strip(pf["MemberFrame" .. i])
+        end
+    end
+    for i = 1, 4 do
+        strip(_G["PartyMemberFrame" .. i])
+        strip(_G["PartyMemberFrame" .. i .. "PetFrame"])
+    end
+end
+F.StripTraditionalPartyMemberEvents = StripTraditionalPartyMemberEvents
+
 function F.IsEditModeOpen()
     local em = _G.EditModeManagerFrame
-    if em and em.IsShown then
-        local ok, shown = pcall(em.IsShown, em)
-        if ok and shown then
-            return true
+    if em then
+        -- editModeActive is the flag Blizzard sets inside EnterEditMode/ExitEditMode, so
+        -- where it exists it is already correct while OnShow is still running. A 12.x
+        -- client reported IsEditModeActive as nil, so every probe here is optional and
+        -- the Cell.vars.editModeOpen flag set by HookEditMode is the real fallback.
+        -- editModeActive 是 EnterEditMode/ExitEditMode 里直接写的字段。有的分支把
+        -- 这个方法删了、字段还在，所以先读字段：它比任何包装方法都更接近源头。
+        local okf, field = pcall(rawget, em, "editModeActive")
+        if okf and type(field) == "boolean" then
+            return field
+        end
+        if em.IsEditModeActive then
+            local ok, active = pcall(em.IsEditModeActive, em)
+            if ok and type(active) == "boolean" then
+                return active
+            end
+        end
+        if em.IsShown then
+            local ok, shown = pcall(em.IsShown, em)
+            if ok and shown then
+                return true
+            end
         end
     end
     return Cell.vars.editModeOpen == true
@@ -154,6 +257,61 @@ end
 local function SetFrameAlpha(frame, alpha)
     if not frame or FrameIsForbidden(frame) then return end
     pcall(frame.SetAlpha, frame, alpha)
+end
+
+-- Traditional (portrait-style) party frames -- PartyFrame / PartyMemberFrame1-4,
+-- PartyFrameTemplates.xml -- are secure-templated, and EVERY other write Cell used
+-- to make on them taints the frame: Hide, SetScale, SetParent, UnregisterAllEvents,
+-- SetScript("OnUpdate", nil), and the same writes on their HealthBar/PowerBar
+-- statusbars. Once tainted, Blizzard's own member-refresh chain
+-- (PartyMemberFrame OnEvent -> UpdateArt -> ToPlayerArt -> UnitFrame_SetUnit ->
+-- securecall -> UnitFrameHealthBar_Update) can no longer compare the secret
+-- maxValue/currValue health values and throws
+-- "attempt to compare local 'maxValue' (a secret number value, while execution
+-- tainted by 'Cell')" on every member join/leave/disconnect.
+-- SetAlpha is the one write that hides them without tainting them, so traditional
+-- frames are now alpha-only suppressed: invisible, but left completely intact for
+-- Blizzard to keep updating. This applies whether or not the account uses raid-style
+-- party frames -- in raid style Blizzard hides PartyFrame itself, so leaving it
+-- alone changes nothing visually.
+local function AlphaOnly(frame)
+    SetFrameAlpha(frame, 0)
+end
+
+-- 25: 传统框体的 alpha 值只有一个决定者 —— 当前是否在编辑模式。
+-- 之前是硬编码 0（QuietTraditionalParty / HardDisableBlizzardFrames 两处各写一遍），
+-- 于是任何一次 sweep 都会把 ApplyEditModeOverlaySuppression 刚恢复的 1 覆盖回 0；
+-- 加上 EDIT_MODE_LAYOUTS_UPDATED 到达时 EditModeManagerFrame 还没 IsShown()，读出来的
+-- open 是 false，连恢复那一步本身也写成了 0。结果就是玩家必须在编辑模式里禁用全部
+-- 插件才能看到、选中暴雪自带的小队框体。
+-- 子框体也要一起给同样的 alpha：SetAlpha 是相乘的，容器 1 + 成员 0 依然什么都看不见。
+local function PartyAlphaValue()
+    return F.IsEditModeOpen() and 1 or 0
+end
+
+local function ApplyTraditionalPartyAlpha()
+    if TraditionalPartyHandedOff() then return end
+    local v = PartyAlphaValue()
+    local pf = _G.PartyFrame
+    if pf and not FrameIsForbidden(pf) then
+        SetFrameAlpha(pf, v)
+        if pf.PartyMemberFramePool then
+            for memberFrame in pf.PartyMemberFramePool:EnumerateActive() do
+                SetFrameAlpha(memberFrame, v)
+                SetFrameAlpha(memberFrame.PetFrame, v)
+            end
+        end
+        for i = 1, (_G.MAX_PARTY_MEMBERS or 4) do
+            SetFrameAlpha(pf["MemberFrame" .. i], v)
+        end
+        SetFrameAlpha(pf.DropdownButton, v)
+        SetFrameAlpha(pf.PartyMemberFrameDropDown, v)
+    end
+    for i = 1, 4 do
+        SetFrameAlpha(_G["PartyMemberFrame" .. i], v)
+        SetFrameAlpha(_G["PartyMemberFrame" .. i .. "PetFrame"], v)
+    end
+    SetFrameAlpha(_G.PartyMemberBackground, v)
 end
 
 local function HideSelectionHighlight(frame)
@@ -273,29 +431,42 @@ local function SafeHide(frame)
     pcall(frame.Hide, frame)
 end
 
+-- 25 的最终做法：传统小队框体只做 AlphaOnly，一个事件都不摘。两条理由：
+--   1) UnregisterAllEvents 本身就是给这棵框体树打 taint 的写操作之一（见上面的
+--      AlphaOnly 注释）。摘它等于自己制造报错的前提条件。
+--   2) 它也挡不住暴雪现在这条刷新路径：GROUP_ROSTER_UPDATE ->
+--      PartyFrame:UpdatePartyFrames -> memberFrame:UpdateMember，根本不经过框体
+--      自己的 OnEvent。实测摘完之后每次组队仍会报 1 条。
+-- 真正的断点在 TryEnableRaidStylePartyFrames：把编辑模式里的「使用团队风格的小队框体」
+-- 设为开启后，PartyFrame:ShouldShow() 返回 false，暴雪直接走 memberFrame:Hide()
+-- 分支，UpdateMember 一次都不会被调用。
+-- NOTE: a first cut of 25 stripped events here (UnregisterAllEvents on the member
+-- frame plus its health/power bars). That was a regression: UnregisterAllEvents is
+-- itself one of the writes that taints this frame tree (see the AlphaOnly note
+-- above), and it does not even block Blizzard's current entry point -- member
+-- refreshing runs from GROUP_ROSTER_UPDATE -> PartyFrame:UpdatePartyFrames ->
+-- memberFrame:UpdateMember, which never goes through the frame's own OnEvent.
+-- AlphaOnly leaves the frames completely untouched; Blizzard's secure chain can then
+-- compare the secret maxValue/currValue again. The setting is switched to raid style
+-- (TryEnableRaidStylePartyFrames) so ShouldShow() returns false and UpdateMember is
+-- not called in the first place.
+
 local function NeutralizeTraditionalMember(frame)
     if not frame or FrameIsForbidden(frame) then return end
-    StopEventRegistration(frame)
-    -- Never replace OnEvent/UpdateArt/ToPlayerArt/ToVehicleArt/UpdateMember with
-    -- an addon closure: Blizzard's own frame lifecycle code (e.g. re-initializing
-    -- this member when Edit Mode refreshes party frames) can invoke these methods
-    -- by reference directly, which would call Cell's code mid-Blizzard-chain and
-    -- taint the rest of it (the "secret number value...tainted by Cell"
-    -- HealPrediction error, reproducible by just opening Edit Mode).
-    -- UnregisterAllEvents + Hide/SetAlpha (below) is enough to keep it quiet.
-    pcall(function()
-        if frame.SetScript then
-            frame:SetScript("OnUpdate", nil)
-        end
-        frame:UnregisterAllEvents()
-        frame:SetAlpha(0)
-    end)
-    QuietUnitParts(frame)
+    -- 暴雪自己接管的情况下（见 TraditionalPartyHandedOff）一个字节都不写。
+    if TraditionalPartyHandedOff() then return end
+    SetFrameAlpha(frame, PartyAlphaValue())
+    -- Never replace OnEvent/UpdateArt/ToPlayerArt/UpdateMember with an addon
+    -- closure: Blizzard calls those by reference during its own member refresh,
+    -- which would run Cell's code mid-chain and taint the rest of it.
     if frame.PetFrame then
         NeutralizeTraditionalMember(frame.PetFrame)
     end
 end
 
+-- NOTE: no longer called for traditional party frames. They get AlphaOnly and
+-- nothing else (no UnregisterAllEvents, no Hide / SetScale / SetParent / SetScript).
+-- KillFrame stays for frames where Hide is genuinely safe.
 KillFrame = function(frame)
     if not frame or FrameIsForbidden(frame) then return end
     pcall(function()
@@ -309,51 +480,50 @@ KillFrame = function(frame)
     HideSelectionHighlight(frame)
 end
 
-local function InstallPartyMemberNoops()
-    if not ShouldHideBlizzardParty() then return end
+-- 25：`InstallPartyMemberNoops` 整个删掉了。它唯一做的事是
+-- hooksecurefunc(PartyMemberFrameMixin, "Setup")，而这个钩子在 12.x 上本身就是 taint 源：
+-- Setup 挂在**共享的 mixin 表**上，被 addon 包一层之后，每次 self:Setup() 都是从「被 Cell
+-- 改过的表」里取方法执行，同一轮 member refresh 里之后跑的
+-- OnEvent -> UpdateArt -> ToPlayerArt 就被判成 "execution tainted by 'Cell'"，一比较
+-- secret 的 maxValue / myCurrentHealAbsorb 就炸。277x / 303x / 357x 全是这一条链。
+-- 它原本负责「新创建的池化成员框体立刻压成 alpha 0」，这件事 0.2 秒的巡检
+-- (visibilityWatch -> ApplyHiddenBlizzard -> QuietTraditionalParty -> 遍历
+-- PartyMemberFramePool) 本来就会补上，最多差一帧；而在「使用团队风格的小队框体」已开启
+-- 的机器上这棵树整个交回暴雪（TraditionalPartyHandedOff），连 alpha 都不该写，更不该装钩子。
 
-    local mixin = _G.PartyMemberFrameMixin
-    if mixin and not partyMixinHooked then
-        partyMixinHooked = true
-        -- Never replace shared mixin methods (OnEvent/UpdateArt/.../UpdateMember)
-        -- with an addon closure: every PartyMemberFrame instance shares this
-        -- mixin table, and Blizzard calling any of these by reference on ANY
-        -- instance would run Cell's code mid-Blizzard-chain (same reasoning as
-        -- NeutralizeTraditionalMember above). NeutralizeTraditionalMember +
-        -- KillFrame already keep individual instances quiet via
-        -- UnregisterAllEvents + Hide/SetAlpha.
-        if mixin.Setup then
-            -- Deferred for the same reason as StickToHiddenParent's SetParent hook:
-            -- Blizzard calls Setup() from inside its own protected call chains
-            -- (e.g. Edit Mode refreshing party frames), and running Cell's
-            -- Neutralize/Kill logic synchronously there would taint the rest of
-            -- that chain.
-            hooksecurefunc(mixin, "Setup", function(frame)
-                C_Timer.After(0, function()
-                    if ShouldHideBlizzardParty() then
-                        NeutralizeTraditionalMember(frame)
-                        KillFrame(frame)
-                    end
-                end)
-            end)
-        end
-    end
-
-    -- NOTE: This used to also replace pf.UpdateMemberFrames/UpdatePartyFrames
-    -- with Swallow -- same risk as the mixin methods above, removed for the
-    -- same reason: KillFrame(pf) in QuietTraditionalParty already keeps it
-    -- quiet via UnregisterAllEvents + alpha.
-end
+-- shrink 之前的 scale 记下来：编辑模式里要原样放回去，不能一律当 1。
+local shrinkSavedScale = setmetatable({}, { __mode = "k" })
 
 local function ShrinkContainer(frame)
     if not frame or FrameIsForbidden(frame) then return end
     pcall(function()
+        if frame.GetScale then
+            local ok, cur = pcall(frame.GetScale, frame)
+            if ok and type(cur) == "number" and cur > 0.01 then
+                shrinkSavedScale[frame] = cur
+            end
+        end
         frame:SetAlpha(0)
         if not InCombatLockdown() then
             frame:SetScale(0.001)
         end
     end)
     HideSelectionHighlight(frame)
+end
+
+-- 编辑模式里把被缩掉的那块框体放回原样。用途只有一个：让玩家能看见、能点中
+-- 它去拖位置/改设置；退出编辑模式立刻再 ShrinkContainer 回去。
+local function ExpandContainer(frame)
+    if not frame or FrameIsForbidden(frame) then return end
+    pcall(function()
+        frame:SetAlpha(1)
+        if not InCombatLockdown() then
+            frame:SetScale(shrinkSavedScale[frame] or 1)
+        end
+    end)
+    for _, child in ipairs({ frame.title, frame.borderFrame, frame.dropdown, frame.menuButton }) do
+        SetFrameAlpha(child, 1)
+    end
 end
 
 -- NOTE: This used to also hooksecurefunc "CompactUnitFrame_SetUpFrame",
@@ -418,46 +588,43 @@ end
 local function QuietTraditionalMember(frame)
     if not frame or FrameIsForbidden(frame) then return end
     NeutralizeTraditionalMember(frame)
-    KillFrame(frame)
-    if frame.PetFrame then
-        NeutralizeTraditionalMember(frame.PetFrame)
-        KillFrame(frame.PetFrame)
-    end
 end
 
 local function QuietTraditionalParty()
-    InstallPartyMemberNoops()
+    -- 暴雪自己已经在隐藏这棵树时直接退出：不写 alpha、一个字节不碰。
+    -- 这棵树在「使用团队风格的小队框体」开启后仍然会被暴雪的 UNIT_CONNECTION 等事件
+    -- 刷新（memberFrame:OnEvent -> UpdateArt -> ToPlayerArt），所以它身上的 alpha 写入
+    -- 只会白白给它打 taint，什么也挡不住。
+    if TraditionalPartyHandedOff() then
+        -- 不写 alpha，但要把成员框体的事件摘掉：那是暴雪唯一还会执行的刷新链
+        -- （见上面 StripTraditionalPartyMemberEvents 的说明）。
+        StripTraditionalPartyMemberEvents()
+        return
+    end
     local pf = _G.PartyFrame
     if pf and not FrameIsForbidden(pf) then
-        StopEventRegistration(pf)
-        KillFrame(pf)
-        ShrinkContainer(pf)
-        if IsTraditionalPartyStyleActive() then
-            ParkUnderHiddenParent(pf, ShouldParkTraditionalParty)
-        end
+        -- No KillFrame's Hide, no ShrinkContainer's SetScale, no
+        -- ParkUnderHiddenParent's SetParent, no UnregisterAllEvents on PartyFrame --
+        -- every one of those taints the frame tree and breaks Edit Mode / forbidden
+        -- tables. Alpha only, and Edit Mode open means alpha 1 so the player can
+        -- actually see and select the frame.
+        SetFrameAlpha(pf, PartyAlphaValue())
         if pf.PartyMemberFramePool then
             for memberFrame in pf.PartyMemberFramePool:EnumerateActive() do
                 NeutralizeTraditionalMember(memberFrame)
-                KillFrame(memberFrame)
-                if memberFrame.PetFrame then
-                    NeutralizeTraditionalMember(memberFrame.PetFrame)
-                    KillFrame(memberFrame.PetFrame)
-                end
             end
         end
         for i = 1, (_G.MAX_PARTY_MEMBERS or 4) do
             QuietTraditionalMember(pf["MemberFrame" .. i])
         end
-        SetFrameAlpha(pf.DropdownButton, 0)
-        SetFrameAlpha(pf.PartyMemberFrameDropDown, 0)
+        SetFrameAlpha(pf.DropdownButton, PartyAlphaValue())
+        SetFrameAlpha(pf.PartyMemberFrameDropDown, PartyAlphaValue())
     end
     for i = 1, 4 do
         QuietTraditionalMember(_G["PartyMemberFrame" .. i])
         QuietTraditionalMember(_G["PartyMemberFrame" .. i .. "PetFrame"])
     end
-    if _G.PartyMemberBackground then
-        KillFrame(_G.PartyMemberBackground)
-    end
+    SetFrameAlpha(_G.PartyMemberBackground, PartyAlphaValue())
 end
 
 -- NOTE: This used to also monkey-patch CompactPartyFrame/CompactRaidFrameContainer's
@@ -475,6 +642,12 @@ end
 QuietCompactParty = function()
     local cpf = _G.CompactPartyFrame
     if cpf and not FrameIsForbidden(cpf) then
+        if F.IsEditModeOpen() then
+            -- 编辑模式里这块就是玩家要拖的「小队框体」：先放回来，别摘事件也别缩，
+            -- 否则它和它的标题栏一起全透明，鼠标点不中（只能禁用全部插件才选得到）。
+            ExpandContainer(cpf)
+            return
+        end
         if not ShouldKeepPingEvents() then
             pcall(cpf.UnregisterAllEvents, cpf)
         end
@@ -499,9 +672,37 @@ QuietCompactParty = function()
     end)
 end
 
+-- 编辑模式里把暴雪团队框体放回来。只放容器不够：平时的清扫是逐个把
+-- CompactRaidGroup1-8 / CompactRaidFrame1-80（及其宠物）压成 alpha 0 的，子 alpha
+-- 会乘到父上，容器 alpha 1 + 成员 alpha 0 还是空的——和小队框体那条教训一样。
+-- 全部只写 SetAlpha，不 Show / 不 SetParent / 不摘事件，taint 边界与小队一致。
+local function ExpandCompactRaid()
+    local container = _G.CompactRaidFrameContainer
+    if not container or FrameIsForbidden(container) then return end
+    ExpandContainer(container)
+    ForEachCompactRaidMember(function(frame)
+        SetFrameAlpha(frame, 1)
+        if frame and frame.PetFrame then
+            SetFrameAlpha(frame.PetFrame, 1)
+        end
+    end)
+    local manager = _G.CompactRaidFrameManager
+    if ShouldHideBlizzardRaidManager() and manager and not FrameIsForbidden(manager) then
+        ExpandContainer(manager)
+        ExpandContainer(manager.container)
+        SetFrameAlpha(manager.toggleButton, 1)
+        SetFrameAlpha(manager.displayFrame, 1)
+    end
+end
+
 local function QuietCompactRaid()
     local container = _G.CompactRaidFrameContainer
     if container and not FrameIsForbidden(container) then
+        if F.IsEditModeOpen() then
+            -- 编辑模式里这块就是玩家要拖的「团队框体」，放回来别摘事件也别缩。
+            ExpandCompactRaid()
+            return
+        end
         -- Never SetParent()/Hide() this frame: it shares Edit Mode's
         -- BottomManagedFrameContainer layout with the Cooldown Viewers, and
         -- reparenting it out taints that shared managed-frame system (cell
@@ -550,17 +751,47 @@ ApplyEditModeOverlaySuppression = function()
     -- (cell bugs 01-04). Alpha/scale suppression via ShrinkContainer is the only
     -- taint-safe way to hide these frames while Edit Mode is active.
     if ShouldHideBlizzardRaid() then
-        ShrinkContainer(_G.CompactRaidFrameContainer)
+        if F.IsEditModeOpen() then
+            -- 25：团队框体也照小队框体的做法放回来。理由同样是「编辑模式里要能看见、
+            -- 能选中」，否则它只是被缩成一条点不中的竖条；退出编辑模式立刻缩回去。
+            ExpandCompactRaid()
+        else
+            ShrinkContainer(_G.CompactRaidFrameContainer)
+        end
     end
     if ShouldHideBlizzardParty() then
-        ShrinkContainer(_G.PartyFrame)
-        ShrinkContainer(_G.CompactPartyFrame)
-        HideGoldHighlights()
+        -- PartyFrame: alpha only (ShrinkContainer's SetScale taints it). While Edit
+        -- Mode is open it gets alpha 1 back: the player has to be able to see and
+        -- click it to reach its own settings (e.g. UseRaidStylePartyFrames, which is
+        -- what gets the account out of the traditional path in the first place).
+        -- PartyFrame is the Edit Mode system frame for the party unit-frame system
+        -- (PartyFrameMixin includes EditModeUnitFrameSystemMixin), so this is exactly
+        -- the frame the player selects there. Restored on the whole tree, not just the
+        -- container: child alpha multiplies with the parent's, so container 1 plus
+        -- members 0 would still look empty. It is alpha-hidden again one frame after
+        -- Edit Mode closes, via the ExitEditMode hook / EDIT_MODE_LAYOUTS_UPDATED.
+        ApplyTraditionalPartyAlpha()
+        if F.IsEditModeOpen() then
+            -- 把值强制成团队样式之后，12.x 编辑模式里的「小队框体」元素就是
+            -- CompactPartyFrame 本身（不是 PartyFrame），而它被 ShrinkContainer
+            -- 缩到 0.001：这就是「编辑模式里只看到一堆东西、选不到小队框体」的
+            -- 真正原因。编辑模式期间放回原尺寸，退出后自动再缩回去。
+            ExpandContainer(_G.CompactPartyFrame)
+        else
+            ShrinkContainer(_G.CompactPartyFrame)
+            HideGoldHighlights()
+        end
     elseif ShouldHideBlizzardRaid() then
         HideGoldHighlights()
     end
     if ShouldHideBlizzardRaidManager() then
-        ShrinkContainer(_G.CompactRaidFrameManager)
+        if F.IsEditModeOpen() then
+            ExpandContainer(_G.CompactRaidFrameManager)
+            SetFrameAlpha(_G.CompactRaidFrameManager and _G.CompactRaidFrameManager.toggleButton, 1)
+            SetFrameAlpha(_G.CompactRaidFrameManager and _G.CompactRaidFrameManager.displayFrame, 1)
+        else
+            ShrinkContainer(_G.CompactRaidFrameManager)
+        end
     end
 end
 
@@ -601,6 +832,16 @@ local raidStyleSwitchAttempts = 0
 -- (e.g. a Midnight API change), this just does nothing instead of erroring.
 local lastRaidStyleReason
 local raidStyleSwitchConclusive = false
+-- True only when an attempt got as far as confirming that the active layout's Party
+-- system really does carry UseRaidStylePartyFrames == 0, and then tried to flip it.
+-- Everything before that (C_EditMode/Enum missing, .layouts table empty, no Party
+-- system found) is just "could not read the layout", which is the normal state on this
+-- client: preset layouts never appear in C_EditMode.GetLayouts().layouts, so that table
+-- is legitimately empty. Those must stay silent -- see TryEnableRaidStylePartyFrames.
+local raidStyleSwitchReachedWrite = false
+-- Set when setting.value was written but C_EditMode.SaveLayouts threw: the next
+-- attempt has to save again even though every value already reads 1.
+local raidStyleSwitchPendingSave = false
 local function DebugRaidStyleSwitch(reason)
     lastRaidStyleReason = reason
     F.Debug("|cff888888[RaidStyleSwitch debug]|r " .. reason ..
@@ -609,13 +850,22 @@ end
 
 local TryEnableRaidStylePartyFramesOnce
 
--- tell the user once when all attempts failed
+-- log once (debug only), and only if the last attempt actually reached the write stage
 local function TryEnableRaidStylePartyFrames()
     local before = raidStyleSwitchAttempts
+    raidStyleSwitchReachedWrite = false
     local result = TryEnableRaidStylePartyFramesOnce()
-    if not result and not raidStyleSwitchConclusive
+    -- Only log when we actually saw the setting (Party system present AND
+    -- UseRaidStylePartyFrames == 0) and still failed to write it -- e.g. SaveLayouts
+    -- threw. "Could not read the layout" is not a failure: preset layouts never appear
+    -- in C_EditMode.GetLayouts().layouts on this client, so every attempt bails out with
+    -- an empty table and nothing is written at all.
+    -- 25: no chat message any more. Telling the user to flip an Edit Mode checkbox they
+    -- cannot even reach (Cell alpha-hides the frame) was worse than saying nothing.
+    if not result and not raidStyleSwitchConclusive and raidStyleSwitchReachedWrite
         and before < MAX_RAID_STYLE_SWITCH_ATTEMPTS and raidStyleSwitchAttempts >= MAX_RAID_STYLE_SWITCH_ATTEMPTS then
-        F.Print(L["raidStyleSwitchFailedMsg"]:format(tostring(lastRaidStyleReason or "unknown reason")))
+        DebugRaidStyleSwitch("gave up after " .. MAX_RAID_STYLE_SWITCH_ATTEMPTS ..
+            " attempts: " .. tostring(lastRaidStyleReason or "unknown reason"))
     end
     return result
 end
@@ -625,10 +875,10 @@ TryEnableRaidStylePartyFramesOnce = function()
     if InCombatLockdown() then DebugRaidStyleSwitch("skipped: in combat"); return false end
     if not ShouldHideBlizzardParty() then DebugRaidStyleSwitch("skipped: hideBlizzardParty is off"); return false end
     -- NOTE: deliberately NOT gating on IsTraditionalPartyStyleActive() (PartyFrame:IsShown())
-    -- here -- by the time this runs, Cell's own KillFrame(pf) may have already Hide()'d
-    -- PartyFrame earlier in the same TrySuppressForGroup pass, which would make IsShown()
-    -- always false regardless of the actual Edit Mode setting. The setting value read
-    -- from C_EditMode below is the actual source of truth and isn't affected by that.
+    -- here. PartyFrame is now only alpha-hidden by Cell (never Hide()'d), so IsShown()
+    -- does reflect Blizzard's own state -- but on a solo/empty party it can still be
+    -- false for reasons unrelated to the Edit Mode setting. The setting value read
+    -- from C_EditMode below is the actual source of truth and is cheaper to trust.
     if not (C_EditMode and C_EditMode.GetLayouts and C_EditMode.SaveLayouts) then
         raidStyleSwitchAttempts = raidStyleSwitchAttempts + 1
         DebugRaidStyleSwitch("aborted: C_EditMode.GetLayouts/SaveLayouts missing on this build")
@@ -644,114 +894,52 @@ TryEnableRaidStylePartyFramesOnce = function()
 
     local ok, switched, why = pcall(function()
         local layoutInfo = C_EditMode.GetLayouts()
-        if not (layoutInfo and layoutInfo.layouts and layoutInfo.activeLayout) then
-            return false, "GetLayouts() returned no usable layoutInfo/activeLayout"
+        if not (layoutInfo and layoutInfo.layouts) then
+            return false, "GetLayouts() returned no usable layouts table"
         end
-        -- activeLayout also counts Blizzard's preset layouts, .layouts only holds custom ones.
-        -- The number of presets differs per client build (2 or 3).
-        local activeLayout
-        local activeIndex = layoutInfo.activeLayout
-
-        -- match by name/type first
-        local mgr = _G.EditModeManagerFrame
-        if mgr and mgr.GetActiveLayoutInfo then
-            local okInfo, info = pcall(mgr.GetActiveLayoutInfo, mgr)
-            if okInfo and type(info) == "table" and info.layoutName then
-                for _, entry in ipairs(layoutInfo.layouts) do
-                    if entry.layoutName == info.layoutName and entry.layoutType == info.layoutType then
-                        activeLayout = entry
-                        break
-                    end
-                end
-            end
-        end
-
-        -- then via the preset count
-        if not activeLayout and Enum.EditModePresetLayouts then
-            local presets = 0
-            for _ in pairs(Enum.EditModePresetLayouts) do
-                presets = presets + 1
-            end
-            if presets > 0 then
-                activeLayout = layoutInfo.layouts[activeIndex - presets]
-            end
-        end
-
-        -- older clients: 2 presets
-        if not activeLayout then
-            activeLayout = layoutInfo.layouts[activeIndex - 2]
-        end
-        if not activeLayout then
-            -- Fallback in case the "2 reserved preset IDs" assumption doesn't hold on some
-            -- account/build: try common per-entry ID/active-flag fields before giving up.
-            activeLayout = layoutInfo.layouts[layoutInfo.activeLayout]
-            if not activeLayout then
-                for _, entry in ipairs(layoutInfo.layouts) do
-                    if entry.id == layoutInfo.activeLayout
-                        or entry.layoutID == layoutInfo.activeLayout
-                        or entry.ID == layoutInfo.activeLayout
-                        or entry.isActive or entry.active then
-                        activeLayout = entry
-                        break
-                    end
-                end
-            end
-        end
-        if not (activeLayout and activeLayout.systems) then
-            if activeLayout then
-                local keys = {}
-                for k in pairs(activeLayout) do
-                    keys[#keys + 1] = tostring(k)
-                end
-                return false, "matched layout has no .systems table -- actual keys: " .. table.concat(keys, ", ")
-            end
-            local first = layoutInfo.layouts[1]
-            local parts = {}
-            if first then
-                for k, v in pairs(first) do
-                    parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
-                end
-            end
-            return false, string.format(
-                "no layout matched activeLayout=%s [%s], #layouts=%d -- layouts[1]: {%s}",
-                tostring(layoutInfo.activeLayout), type(layoutInfo.activeLayout), #layoutInfo.layouts,
-                table.concat(parts, ", "))
-        end
-
+        -- 25: no longer guess which layout is "active". The old name/type +
+        -- preset-count + ID probing silently gave up whenever the preset count on
+        -- that account/build differed -- that is why 24 failed to switch for exactly
+        -- the users who then reported the maxValue taint, while accounts where an
+        -- older Cell had already written 1 stayed clean.
+        -- Instead write every custom layout that carries the Party UnitFrame system,
+        -- which is the same loop as the /run macro verified to persist in game.
+        -- C_EditMode.SaveLayouts wants the whole layoutInfo table, not a single entry.
         local sawPartySystem = false
-        for _, system in ipairs(activeLayout.systems) do
-            if system.system == Enum.EditModeSystem.UnitFrame
-                and system.systemIndex == Enum.EditModeUnitFrameSystemIndices.Party then
-                sawPartySystem = true
-                if system.settings then
-                    for _, setting in ipairs(system.settings) do
-                        if setting.setting == Enum.EditModeUnitFrameSetting.UseRaidStylePartyFrames then
-                            if setting.value == 1 then
-                                return false, "setting already 1 (raid-style already on?)"
+        local needSave = raidStyleSwitchPendingSave
+        for _, layoutEntry in ipairs(layoutInfo.layouts) do
+            local systems = layoutEntry and layoutEntry.systems
+            if systems then
+                for _, system in ipairs(systems) do
+                    if system.system == Enum.EditModeSystem.UnitFrame
+                        and system.systemIndex == Enum.EditModeUnitFrameSystemIndices.Party then
+                        sawPartySystem = true
+                        for _, setting in ipairs(system.settings or {}) do
+                            if setting.setting == Enum.EditModeUnitFrameSetting.UseRaidStylePartyFrames then
+                                raidStyleSwitchReachedWrite = true
+                                if setting.value ~= 1 then
+                                    setting.value = 1
+                                    needSave = true
+                                end
                             end
-                            setting.value = 1
-                            -- NOTE: EditModeManagerFrame:UpdateSystem(system) is NOT safe to call
-                            -- here -- confirmed live, it errors inside Blizzard's own
-                            -- EditModeManager.lua (attempt to call a nil value), because it
-                            -- expects an active Edit Mode UI session/state that isn't set up
-                            -- outside of Edit Mode actually being open. SaveLayouts persists the
-                            -- setting to SavedVariables either way; Blizzard picks it up the next
-                            -- time it lays out the party frames (next login/reload at the latest,
-                            -- possibly sooner via its own PLAYER_ENTERING_WORLD/EditMode refresh).
-                            -- don't call ApplyChanges here, it would taint Edit Mode. The reload popup applies the layout.
-                            C_EditMode.SaveLayouts(layoutInfo)
-                            return true
                         end
                     end
-                    return false, "party system found but no matching UseRaidStylePartyFrames setting entry"
                 end
-                return false, "party system found but has no .settings table"
             end
         end
         if not sawPartySystem then
-            return false, "no system matched UnitFrame+Party systemIndex in active layout"
+            return false, "no custom layout carries the UnitFrame+Party systemIndex"
         end
-        return false, "unknown"
+        if not needSave then
+            return false, "setting already 1 (raid-style already on?)"
+        end
+        local okSave, saveErr = pcall(C_EditMode.SaveLayouts, layoutInfo)
+        if not okSave then
+            raidStyleSwitchPendingSave = true
+            return false, "SaveLayouts failed: " .. tostring(saveErr)
+        end
+        raidStyleSwitchPendingSave = false
+        return true, "wrote 1 into every Party UnitFrame system"
     end)
     raidStyleSwitchAttempts = raidStyleSwitchAttempts + 1
 
@@ -800,9 +988,16 @@ local function HardDisableBlizzardFrames()
 
     pcall(function()
         local keepPingEvents = ShouldKeepPingEvents()
-        if ShouldHideBlizzardParty() and ShouldHideBlizzardRaid() and not keepPingEvents then
-            UIParent:UnregisterEvent("GROUP_ROSTER_UPDATE")
-        end
+        -- 25：这里原来有一句 UIParent:UnregisterEvent("GROUP_ROSTER_UPDATE")，已删除。
+        -- 1) 它挡不住任何东西：暴雪 PartyMemberFrameMixin:Setup 里自己就
+        --    RegisterEvent("GROUP_ROSTER_UPDATE")，小队框体的刷新从来不靠 UIParent 这一个
+        --    注册点（实测摘掉之后组队照样刷、照样报错）。
+        -- 2) 它是 Cell 唯一一个写在 UIParent 上的受保护操作。PartyFrame 的父框体就是
+        --    UIParent，写这一下会把根框体的这部分状态记成 Cell 的，之后小队成员框体自己的
+        --    OnEvent -> UpdateArt -> ToPlayerArt -> UnitFrame_SetUnit -> securecall ->
+        --    UnitFrameHealthBar_Update 就整条被判 "execution tainted by 'Cell'"，一比较
+        --    secret 的 maxValue / myCurrentHealAbsorb 就炸。277x/303x/357x/423x/438x 全是
+        --    这条链，且全都发生在「设置已经是 1、Cell 已经不写这棵树任何东西」之后。
         if ShouldHideBlizzardRaid() and CompactRaidFrameContainer and not keepPingEvents then
             CompactRaidFrameContainer:UnregisterAllEvents()
         end
@@ -814,13 +1009,21 @@ local function HardDisableBlizzardFrames()
             end
         end
         if ShouldHideBlizzardParty() then
-            InstallPartyMemberNoops()
             if CompactPartyFrame and not keepPingEvents then
                 CompactPartyFrame:UnregisterAllEvents()
             end
-            -- Ping Icon only needs the compact frames, never PartyFrame
-            if PartyFrame then
-                PartyFrame:UnregisterAllEvents()
+            -- PartyFrame itself: alpha only. Do NOT UnregisterAllEvents it -- that
+            -- taints the subtree, and Blizzard keeps driving members through
+            -- GROUP_ROSTER_UPDATE -> UpdatePartyFrames -> UpdateMember no matter what
+            -- the frame's own event registrations are. The Edit Mode setting is
+            -- switched to raid style instead (TryEnableRaidStylePartyFrames), so
+            -- ShouldShow() returns false and Blizzard takes the Hide() branch.
+            if not TraditionalPartyHandedOff() then
+                SetFrameAlpha(PartyFrame, PartyAlphaValue())
+            else
+                -- handed-off：alpha 不写，但成员框体的 OnEvent 必须摘掉，否则
+                -- UNIT_CONNECTION / GROUP_ROSTER_UPDATE 仍会跑 UpdateArt 并报错。
+                StripTraditionalPartyMemberEvents()
             end
         end
     end)
@@ -899,7 +1102,62 @@ end)
 
 local raidManagerShownHooked = false
 
+local editModeHooked = false
+
 local function HookEditMode()
+    if editModeHooked then return end
+    -- Deferred: every anchor below fires inside Blizzard's own secure execution
+    -- (EnterEditMode / OnEditModeEnter), so writing SetAlpha to a protected frame from
+    -- there would taint it.
+    local function reapply(forceOpen)
+        C_Timer.After(0, function()
+            if forceOpen ~= nil then
+                Cell.vars.editModeOpen = forceOpen
+            else
+                Cell.vars.editModeOpen = F.IsEditModeOpen()
+            end
+            ApplyTraditionalPartyAlpha()
+            ApplyEditModeOverlaySuppression()
+        end)
+    end
+    local hooked = false
+    local anchor
+    local em = _G.EditModeManagerFrame
+    -- 1) ShowUIPanel/HideUIPanel，按框体过滤。这两个是暴雪所有面板开合都要走的通用
+    --    函数，任何分支都有；而且它们不在 EditModeManagerFrame:ShowSystemSelections
+    --    的 secureexecuterange 循环里。绝不能去 hook PartyFrame:OnEditModeEnter ——
+    --    那个方法正是被 secureexecuterange 逐个调用的，addon 代码插进那个循环里，
+    --    同一轮里后面处理的 Cooldown Viewer 就会被脏掉（cell bugs 01-04 的原样复刻）。
+    if em and type(_G.ShowUIPanel) == "function" then
+        if pcall(hooksecurefunc, "ShowUIPanel", function(panel)
+                if panel == em then reapply(true) end
+            end) then
+            pcall(hooksecurefunc, "HideUIPanel", function(panel)
+                if panel == em then reapply(false) end
+            end)
+            hooked, anchor = true, "ShowUIPanel/HideUIPanel(EditModeManagerFrame)"
+        end
+    end
+    -- 2) 管理器自己的方法，有就用（12.x 上 IsEditModeActive 是 nil，但 EnterEditMode 在）。
+    if em and type(em.EnterEditMode) == "function" then
+        if pcall(hooksecurefunc, em, "EnterEditMode", function() reapply(true) end) then
+            pcall(hooksecurefunc, em, "ExitEditMode", function() reapply(false) end)
+            hooked, anchor = true, "EditModeManagerFrame.EnterEditMode"
+        end
+    end
+    -- 3) Event bus, as a last resort.
+    if not hooked and _G.EventRegistry and EventRegistry.RegisterCallback then
+        if pcall(EventRegistry.RegisterCallback, EventRegistry, "EditMode.Enter",
+                function() reapply(true) end) then
+            pcall(EventRegistry.RegisterCallback, EventRegistry, "EditMode.Exit",
+                function() reapply(false) end)
+            hooked, anchor = true, "EventRegistry EditMode.Enter/Exit"
+        end
+    end
+    editModeHooked = hooked
+    F.editModeAnchor = anchor
+    F.Debug("|cff888888[EditMode hook]|r installed=" .. tostring(hooked) ..
+        " anchor=" .. tostring(anchor))
 end
 
 local function HookRaidManagerShown()
@@ -942,10 +1200,15 @@ boot:SetScript("OnEvent", function(_, event, addonName)
 
     if event == "EDIT_MODE_LAYOUTS_UPDATED" then
         C_Timer.After(0, function()
-            local open = F.IsEditModeOpen()
-            Cell.vars.editModeOpen = open
+            -- 这里绝对不能用探测结果把 Cell.vars.editModeOpen 覆盖成 false：12.x 上
+            -- 进编辑模式时 IsEditModeActive 不存在、IsShown() 也可能读到 false，
+            -- 一次误判就把刚恢复的 alpha 又写回 0（之前"恢复那一步自己写成 0"就是
+            -- 这么来的）。进入/退出只由 HookEditMode 的锚点负责，这里只采信正向。
+            if F.IsEditModeOpen() then
+                Cell.vars.editModeOpen = true
+            end
             ApplyEditModeOverlaySuppression()
-            if not open then
+            if not F.IsEditModeOpen() then
                 TrySuppressForGroup()
             end
         end)
@@ -955,6 +1218,12 @@ boot:SetScript("OnEvent", function(_, event, addonName)
     if event == "GROUP_ROSTER_UPDATE" then
         if ShouldHideBlizzardParty() or ShouldHideBlizzardRaid() or ShouldHideBlizzardRaidManager() then
             C_Timer.After(0, TrySuppressForGroup)
+            -- 25: Blizzard 会在 GROUP_ROSTER_UPDATE 之后才 Setup 新成员框体并重新
+            -- 注册事件，补两次延迟 sweep，把重新注册的事件尽快再摘掉，只留最窄的窗口。
+            if ShouldHideBlizzardParty() then
+                C_Timer.After(0.5, TrySuppressForGroup)
+                C_Timer.After(1.5, TrySuppressForGroup)
+            end
         end
         return
     end

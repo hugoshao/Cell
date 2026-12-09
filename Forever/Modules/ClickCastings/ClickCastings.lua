@@ -839,6 +839,36 @@ end
 --     end)
 -- end
 
+--! 智能复活用哪个法术：在 Lua 里算出唯一一个，绝不把 spec:/nospec: 塞进宏文本。
+--! 宏里的专精条件只要客户端不认（1.60.1 与正式服的条件表并不完全一致），整段 [..] 会一起失效，
+--! 表现就是「对尸体点治疗键什么都没发生」；GetSpecialization() 在插件里随时读得到，算完只留最稳的条件。
+local function ResolveNormalResurrection(class)
+    local t = F.GetNormalResurrection(class)
+    if type(t) ~= "table" then return nil end
+
+    local specIndex
+    pcall(function() specIndex = GetSpecialization() end)
+
+    local plain, specMatch, otherMatch, anySpell
+    for cond, spell in pairs(t) do
+        if type(spell) == "string" and spell ~= "" then
+            anySpell = anySpell or spell
+            local sp = tonumber(string.match(cond, "^spec:(%d+)$"))
+            local nsp = tonumber(string.match(cond, "^nospec:(%d+)$"))
+            if sp then
+                if specIndex and specIndex == sp then specMatch = specMatch or spell end
+            elseif nsp then
+                if not specIndex or specIndex ~= nsp then otherMatch = otherMatch or spell end
+            else
+                plain = plain or spell
+            end
+        end
+    end
+
+    -- 专精精确匹配 > 非该专精的条目 > 无专精条件的条目 > 随便一个（保底，绝不让宏里没有复活段）
+    return specMatch or otherMatch or plain or anySpell
+end
+
 local function ApplyClickCastings(b)
     for i, t in pairs(clickCastingTable) do
         local bindKey = t[1]
@@ -897,31 +927,37 @@ local function ApplyClickCastings(b)
                 spellName = spellName .. "(" .. (subtext or EXPANSION_NAME8) .. ")"
             end
 
+            --! 复活判定：名字表 + spellID 表双保险。
+            --! 只靠名字时，只要 spellName 和表里的键差一个字（等级后缀、本地化改名），
+            --! 就会被当成普通技能，条件退化成 ",nodead"，对尸体永远不施放。
+            local forDead = F.IsResurrectionForDead(spellName)
+                or (F.IsResurrectionSpellId and F.IsResurrectionSpellId(t[3]))
+
             local condition = ""
             if not F.IsSoulstone(spellName) then
-                condition = F.IsResurrectionForDead(spellName) and ",dead" or ",nodead"
+                condition = forDead and ",dead" or ",nodead"
             end
 
             local unit = Cell.isRetail and "@mouseover" or "@cell"
 
             -- "sMaRt" resurrection
+            --! 语义：不额外绑复活技能。给治疗技绑的键，当鼠标指向的队友是尸体/墓碑时，自动改放复活。
+            --! smartResurrection 只有在跑到 UpdateClickCastings 时才会赋值，nil 时不能让 strfind 抛错。
+            local smartRes = smartResurrection or "disabled"
             local sMaRt = ""
-            if smartResurrection ~= "disabled" and not (F.IsResurrectionForDead(spellName) or F.IsSoulstone(spellName)) then
-                if strfind(smartResurrection, "^normal") then
-                    local normalResurrection = F.GetNormalResurrection(Cell.vars.playerClass)
-                    if normalResurrection then
-                        if Cell.isRetail then -- mass resurrections
-                            for cond, spell in pairs(normalResurrection) do
-                                sMaRt = sMaRt .. ";["..unit..",dead,nocombat,"..cond.."] "..spell
-                            end
-                        else
-                            sMaRt = sMaRt .. ";["..unit..",dead,nocombat] "..normalResurrection
-                        end
+            if smartRes ~= "disabled" and not (forDead or F.IsSoulstone(spellName)) then
+                --! 普通复活（脱战）：法术在 Lua 里定好，宏里只留 dead/nocombat
+                if strfind(smartRes, "^normal") then
+                    local resSpell = ResolveNormalResurrection(Cell.vars.playerClass)
+                    if resSpell then
+                        sMaRt = sMaRt .. ";["..unit..",dead,nocombat] "..resSpell
                     end
                 end
-                if strfind(smartResurrection, "combat$") then
-                    if F.GetCombatResurrection(Cell.vars.playerClass) then
-                        sMaRt = sMaRt .. ";["..unit..",dead,combat] "..F.GetCombatResurrection(Cell.vars.playerClass)
+                --! 战复：战斗中的队友尸体（小德＝复生）
+                if strfind(smartRes, "combat$") then
+                    local combatSpell = F.GetCombatResurrection(Cell.vars.playerClass)
+                    if combatSpell then
+                        sMaRt = sMaRt .. ";["..unit..",dead,combat] "..combatSpell
                     end
                 end
             end
@@ -2159,5 +2195,208 @@ end)
 function F.UpdateClickCastingProfileLabel()
     if loaded then
         UpdateCurrentText(Cell.vars.clickCastings["useCommon"])
+    end
+end
+
+
+-------------------------------------------------
+-- diagnostic
+-------------------------------------------------
+--! 点击施法诊断：/run Cell.funcs.ClickCastDiag()
+--! 直接把真正写进安全按钮的属性/宏文本打出来，省得靠猜。
+
+--! 空格换成 "_"：聊天框显示时很容易看漏空格，之前差点被 "/cast [" 误导成 "/cast["。
+local function VisSpace(v)
+    if type(v) ~= "string" then return tostring(v) end
+    return (string.gsub(v, " ", "_"))
+end
+
+local function SafeAttr(b, k)
+    local ok, v = pcall(function() return b:GetAttribute(k) end)
+    if not ok then return "<读不到>" end
+    return v
+end
+
+--! 悬停/点击采样：回答一个关键问题 —— 鼠标停在 Cell 框体上时，引擎认不认 mouseover 单位。
+--! 宏里写的是 @mouseover，它一旦解析不到，整条 /cast 都不成立（跟死没死没关系）。
+local function InstallHoverProbe()
+    if Cell.__ccHoverHooked then return end
+    Cell.__ccHoverHooked = true
+    Cell.__ccHover = {}
+    F.IterateAllUnitButtons(function(b)
+        if not b or b.__ccHoverProbe or not b.HookScript then return end
+        b.__ccHoverProbe = true
+
+        b:HookScript("OnEnter", function(self)
+            local focus = GetMouseFocus()
+            local rec = {
+                unit = tostring(SafeAttr(self, "unit")),
+                focus = focus and (focus.GetName and focus:GetName() or "?") or "nil",
+            }
+            pcall(function()
+                rec.focusUnit = tostring(focus and focus.GetAttribute and focus:GetAttribute("unit"))
+                rec.moExists = UnitExists("mouseover") and 1 or 0
+                rec.moName = UnitName("mouseover") or "nil"
+                rec.same = tostring(UnitIsUnit("mouseover", SafeAttr(self, "unit")))
+            end)
+            Cell.__ccHover.enter = rec
+        end)
+
+        b:HookScript("OnMouseDown", function(self, button)
+            local focus = GetMouseFocus()
+            local rec = {
+                unit = tostring(SafeAttr(self, "unit")),
+                button = tostring(button),
+                focus = focus and (focus.GetName and focus:GetName() or "?") or "nil",
+            }
+            pcall(function()
+                local u = SafeAttr(self, "unit")
+                rec.moExists = UnitExists("mouseover") and 1 or 0
+                rec.moName = UnitName("mouseover") or "nil"
+                rec.same = tostring(UnitIsUnit("mouseover", u))
+                rec.isDead = tostring(UnitIsDead(u))
+                rec.deadOrGhost = tostring(UnitIsDeadOrGhost(u))
+            end)
+            Cell.__ccHover.click = rec
+        end)
+    end)
+end
+
+function F.ClickCastDiag()
+    InstallHoverProbe()
+
+    local class = Cell.vars.playerClass
+    local specIndex
+    pcall(function() specIndex = GetSpecialization() end)
+    F.Print(string.format("[CC] 职业=%s 专精ID=%s 专精序号=%s retail=%s 智能复活=%s",
+        tostring(class), tostring(Cell.vars.playerSpecID), tostring(specIndex),
+        tostring(Cell.isRetail),
+        tostring(Cell.vars.clickCastings and Cell.vars.clickCastings["smartResurrection"])))
+
+    local normal = F.GetNormalResurrection(class)
+    if type(normal) == "table" then
+        local parts = {}
+        for cond, spell in pairs(normal) do
+            parts[#parts + 1] = tostring(cond) .. "=" .. tostring(spell)
+        end
+        F.Print("[CC] 普通复活：" .. (#parts > 0 and table.concat(parts, " | ") or "空表"))
+    else
+        F.Print("[CC] 普通复活：nil")
+    end
+    F.Print("[CC] 战复：" .. tostring(F.GetCombatResurrection(class)))
+
+    local known
+    pcall(function() known = (IsPlayerSpell and IsPlayerSpell(7328)) or (IsSpellKnown and IsSpellKnown(7328)) end)
+    F.Print(string.format("[CC] 救赎(7328) 已学=%s 名字=%s", tostring(known), tostring(F.GetSpellInfo(7328))))
+
+    --! 优先挑真正的队伍/团队框体按钮；否则可能抽到 spotlight 的 target 按钮，看到的配置不是你在点的那个。
+    local function IsGroupUnit(u)
+        return type(u) == "string" and (u == "player" or strfind(u, "^party%d+$") or strfind(u, "^raid%d+$"))
+    end
+    local btn, fallback
+    F.IterateAllUnitButtons(function(b)
+        if not b or not b.GetAttribute then return end
+        local u = SafeAttr(b, "unit")
+        if not btn and IsGroupUnit(u) then btn = b end
+        if not fallback and b:GetAttribute("type1") then fallback = b end
+    end)
+    btn = btn or fallback
+    if not btn then
+        F.Print("[CC] 没找到带绑定的单位按钮，先开一次小队/团队框体再跑")
+        return
+    end
+    F.Print(string.format("[CC] 取样按钮=%s unit=%s cell=%s",
+        tostring(btn:GetName()), tostring(SafeAttr(btn, "unit")), tostring(SafeAttr(btn, "cell"))))
+
+    local prefixes = { "", "shift-", "ctrl-", "alt-" }
+    for _, pre in ipairs(prefixes) do
+        for i = 1, 6 do
+            local t = btn:GetAttribute(pre .. "type" .. i)
+            local m = btn:GetAttribute(pre .. "macrotext" .. i)
+            if m then
+                F.Print(string.format("[CC] %stype%d=%s 宏=%s", pre, i, tostring(t), VisSpace(m)))
+            elseif t then
+                F.Print(string.format("[CC] %stype%d=%s", pre, i, tostring(t)))
+            end
+        end
+    end
+
+    local hv = Cell.__ccHover or {}
+    if hv.enter then
+        local r = hv.enter
+        F.Print(string.format("[CC] 悬停记录：unit=%s focus=%s focusUnit=%s mouseover=%s(%s) 同一单位=%s",
+            r.unit, r.focus, tostring(r.focusUnit), tostring(r.moName), tostring(r.moExists), tostring(r.same)))
+    else
+        F.Print("[CC] 悬停记录：无 —— 先把鼠标在一个队友框体上停一下，再跑这条命令")
+    end
+    if hv.click then
+        local r = hv.click
+        F.Print(string.format("[CC] 点击记录：%s unit=%s focus=%s mouseover=%s(%s) 同一单位=%s 已死=%s 死或魂=%s",
+            r.button, r.unit, r.focus, tostring(r.moName), tostring(r.moExists), tostring(r.same),
+            tostring(r.isDead), tostring(r.deadOrGhost)))
+    else
+        F.Print("[CC] 点击记录：无 —— 在框体上点一次（用你绑了治疗的那个键）再跑")
+    end
+end
+
+-------------------------------------------------
+-- 宏文本检查：/cell ccmacro
+-------------------------------------------------
+--! 目的：直接看游戏里真正写进按钮的宏，确认「抬血键 + 对尸体自动改复活」拼得对不对。
+--! 纯读属性，不改任何设置；换绑/改设置后立刻能再看。
+local clickButtonNames = { "左键", "右键", "中键" }
+local function PrettyModifier(pre)
+    if not pre or pre == "" then return "" end
+    return (string.gsub(pre, "%-$", "")) .. "+"
+end
+
+function F.ClickCastMacroDump()
+    local function IsGroupUnit(u)
+        return type(u) == "string" and (u == "player" or strfind(u, "^party%d+$") or strfind(u, "^raid%d+$"))
+    end
+    local btn, fallback
+    F.IterateAllUnitButtons(function(b)
+        if not b or not b.GetAttribute then return end
+        local u = SafeAttr(b, "unit")
+        if not btn and IsGroupUnit(u) then btn = b end
+        if not fallback and b:GetAttribute("type1") then fallback = b end
+    end)
+    btn = btn or fallback
+    if not btn then
+        F.Print("[CC] 先开一次小队/团队框体（或让框体显示出来），再跑这条命令")
+        return
+    end
+
+    local class = Cell.vars.playerClass
+    local specIndex
+    pcall(function() specIndex = GetSpecialization() end)
+    F.Print(string.format("[CC] %s｜专精序号 %s｜智能复活 %s｜取样框体 %s",
+        tostring(class), tostring(specIndex),
+        tostring(Cell.vars.clickCastings and Cell.vars.clickCastings["smartResurrection"]),
+        tostring(SafeAttr(btn, "unit"))))
+    F.Print(string.format("[CC] 会用：脱战复活 %s ／ 战复 %s",
+        tostring(ResolveNormalResurrection(class) or "无"), tostring(F.GetCombatResurrection(class) or "无")))
+
+    local shown, bad = 0, false
+    for _, pre in ipairs({ "", "shift-", "ctrl-", "alt-" }) do
+        for i = 1, 6 do
+            local t = btn:GetAttribute(pre .. "type" .. i)
+            local m = btn:GetAttribute(pre .. "macrotext" .. i)
+            if m then
+                shown = shown + 1
+                if strfind(m, "spec:") then bad = true end
+                F.Print(string.format("[CC] %s%s（%s）：%s",
+                    PrettyModifier(pre), clickButtonNames[i] or ("第" .. i .. "键"), tostring(t),
+                    (string.gsub(m, "\n", " ⏎ "))))
+            end
+        end
+    end
+
+    if shown == 0 then
+        F.Print("[CC] 这个框体上没有任何宏绑定（左键可能只是选中目标）")
+    elseif bad then
+        F.Print("[CC] ⚠ 宏里还有 spec:/nospec: 条件 —— 跑的不是修好的版本")
+    else
+        F.Print("[CC] ✅ 宏里没有专精条件；对着死人按抬血键应改放复活")
     end
 end

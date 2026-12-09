@@ -64,24 +64,63 @@ local function SetWarningState(button, enabled, tooltipText)
     end
 end
 
+--! 叹号以前只显示一句"有问题"，玩家看不出到底哪一条，前两轮反馈都是盲猜。
+--! 这里把具体条目直接写进 tooltip，并且带上版本号（一眼能看出跑的是不是新版本）。
+local function BuildIssueDetail(report)
+    local out = {}
+    for _, layoutName in ipairs(report.layoutOrder or {}) do
+        local layoutReport = report["layouts"][layoutName]
+        if layoutReport and layoutReport["structuralCount"] and layoutReport["structuralCount"] > 0 then
+            local title = layoutName == "default" and _G.DEFAULT or layoutName
+            for _, line in ipairs(layoutReport["lines"]) do
+                out[#out + 1] = "[" .. title .. "] " .. line
+            end
+            local indices = {}
+            for index in pairs(layoutReport["indicatorIssuesByIndex"]) do
+                indices[#indices + 1] = index
+            end
+            table.sort(indices)
+            for _, index in ipairs(indices) do
+                local issue = layoutReport["indicatorIssuesByIndex"][index]
+                out[#out + 1] = ("[%s] %s: %s"):format(title, issue["name"] or ("#" .. index),
+                    table.concat(issue["lines"], "; "))
+            end
+        end
+    end
+    -- tooltip 太长没人看得完，只留前 6 行
+    while #out > 6 do table.remove(out) end
+    return out
+end
+
 function F.UpdateCompatibilityTabWarnings()
     if not init then return end
 
     local report = F.GetCompatibilityReport and F.GetCompatibilityReport()
     if not report then return end
 
+    local detail = BuildIssueDetail(report)
+    local version = "Cell " .. tostring(Cell.version) .. "  |cffb7b7b7/ " .. L["Indicators"] .. "|r"
+
     local aboutTooltip
     if report.hasWarnings then
-        aboutTooltip = L["Open About > Compatibility to review old or unsupported settings."]
+        aboutTooltip = L["Type /cell diag for details, or use Reset in Options > About to restore defaults."]
+        for _, line in ipairs(detail) do
+            aboutTooltip = aboutTooltip .. "\n|cffff9b9b" .. line .. "|r"
+        end
+        aboutTooltip = aboutTooltip .. "\n|cffb7b7b7" .. version .. "|r"
     end
 
     local indicatorsTooltip
-    if report.layoutIssueCount > 0 then
+    if (report.structuralIssueCount or 0) > 0 then
         indicatorsTooltip = L["Some indicator layouts still reference unsupported data, invalid spell IDs, or missing built-ins."]
+        for _, line in ipairs(detail) do
+            indicatorsTooltip = indicatorsTooltip .. "\n|cffff9b9b" .. line .. "|r"
+        end
+        indicatorsTooltip = indicatorsTooltip .. "\n|cffb7b7b7" .. version .. "|r"
     end
 
     SetWarningState(aboutBtn, report.hasWarnings, aboutTooltip)
-    SetWarningState(indicatorsBtn, report.layoutIssueCount > 0, indicatorsTooltip)
+    SetWarningState(indicatorsBtn, (report.structuralIssueCount or 0) > 0, indicatorsTooltip)
 end
 
 local function CreateTabButtons()
@@ -141,7 +180,7 @@ local function CreateTabButtons()
         ["indicators"] = 607,
         ["debuffs"] = 521,
         ["utilities"] = 400,
-        ["about"] = 650,
+        ["about"] = 690,
     }
 
     local function ShowTab(tab)

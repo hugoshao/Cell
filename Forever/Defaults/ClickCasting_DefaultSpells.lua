@@ -549,6 +549,35 @@ do
     resurrections_for_dead = temp
 end
 
+--! 备用判定：按 spellID 认复活法术。
+--! 上面那张表是按「法术名」建的，名字一旦对不上（带等级后缀、被本地化改名、或者
+--! 加载时 GetSpellInfo 还没就绪）就整条失效，宏会退化成 ",nodead" —— 对尸体不施放。
+--! ID 不会变，所以这里再兜一层，两条判定任一命中即视为「对尸体施放」。
+local resurrection_spell_ids = {}
+do
+    local ids = {
+        61999,  -- 复活盟友
+        20484, 50769, 212040,          -- 德鲁伊
+        361227, 361178,                -- 唤魔师
+        115178, 212051,                -- 武僧
+        391054, 7328, 212056,          -- 圣骑士：代祷 / 救赎 / 宽恕
+        2006, 212036,                  -- 牧师
+        2008, 212048,                  -- 萨满
+        20707,                         -- 灵魂石
+    }
+    for _, id in pairs(ids) do
+        resurrection_spell_ids[id] = true
+    end
+end
+
+function F.IsResurrectionSpellId(spell)
+    local id = spell
+    -- 绑定里可能存成 "7328:1"（ID:等级）
+    if type(id) == "string" then id = tonumber(id:match("^(%d+)")) end
+    id = tonumber(id)
+    return id and resurrection_spell_ids[id] or nil
+end
+
 local spell_soulstone = F.GetSpellInfo(20707)
 function F.IsSoulstone(spell)
     return spell == spell_soulstone

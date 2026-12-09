@@ -19,6 +19,27 @@ indicatorsTab:SetAllPoints(Cell.frames.optionsFrame)
 local selected, currentLayout, currentLayoutTable
 local LoadIndicatorList
 local listButtons = {}
+local buildFailNotified -- 页签构建失败只提示一次，避免每次切页签刷屏
+
+--! 页签里任何一步抛错，都不该让后面的步骤跟着不执行 —— 那是"永久白板"的另一半：
+--! 比如 LoadLayoutDropdown 遇到不认识的布局名抛错，后面的 indicatorsTab:Show()
+--! 和 LoadIndicatorList() 全都跑不到，玩家看到的就是一个空页签。
+local function SafeCall(fn, ...)
+    if type(fn) ~= "function" then return false end
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        F.Debug("|cffff7777IndicatorsTab step failed:|r", err)
+        if Cell.vars then Cell.vars.lastIndicatorListError = tostring(err) end
+    end
+    return ok
+end
+
+--! 列表画不出来时（存档坏、或某条数据踩到异常）listButtons[1] 是 nil，直接 Click()
+--! 会再抛一次错，把右边设置面板也一起留在空白状态。统一走这里。
+local function ClickFirstIndicatorButton()
+    local b = listButtons and listButtons[1]
+    if b then b:Click() end
+end
 local ListHighlightFn
 local currentLayoutIssueReport
 
@@ -850,6 +871,8 @@ local function UpdateIndicators(layout, indicatorName, setting, value, value2)
                 I.CreateExternalCooldowns(previewButton)
                 I.CreateAllCooldowns(previewButton)
                 I.CreateDebuffs(previewButton)
+                -- weakenedSoul 是自建的内置指示器，不走 CreateIndicator 的通用构造
+                if I.CreateWeakenedSoul then I.CreateWeakenedSoul(previewButton) end
             end
 
             I.RemoveAllCustomIndicators(previewButton)
@@ -1507,7 +1530,7 @@ LoadLayoutDropdown = function()
                 UpdateIndicators(true)
                 UpdatePreviewButton()
                 LoadIndicatorList()
-                listButtons[1]:Click()
+                ClickFirstIndicatorButton()
             end,
         })
     end
@@ -1657,7 +1680,7 @@ LoadSyncDropdown = function()
                         --! update indicators preview
                         UpdateIndicators(true)
                         LoadIndicatorList()
-                        listButtons[1]:Click()
+                        ClickFirstIndicatorButton()
                     end, function()
                         syncDropdown:SetSelectedValue("none")
                     end, true)
@@ -1679,7 +1702,7 @@ LoadSyncDropdown = function()
                 --! update indicators preview
                 UpdateIndicators(true)
                 LoadIndicatorList()
-                listButtons[1]:Click()
+                ClickFirstIndicatorButton()
             end
         })
 
@@ -1842,7 +1865,7 @@ local function UpdateListCompatibilityText()
     if not listCompatibilityText then return end
 
     if currentLayoutIssueReport and currentLayoutIssueReport.issueCount > 0 then
-        listCompatibilityText:SetText("|cffff6b6bCompatibility issues detected in this layout.|r\n|cffb7b7b7Hover red entries or open About > Compatibility.|r")
+        listCompatibilityText:SetText("|cffff6b6bCompatibility issues detected in this layout.|r\n|cffb7b7b7Hover red entries or type /cell diag.|r")
     else
         listCompatibilityText:SetText("")
     end
@@ -1881,7 +1904,7 @@ local function CreateListPane()
             Cell.Fire("UpdateIndicators", F.GetNotifiedLayoutName(currentLayout), indicatorName, "create", currentLayoutTable["indicators"][last])
 
             LoadIndicatorList()
-            listButtons[last]:Click()
+            if listButtons[last] then listButtons[last]:Click() end
 
             -- check scroll
             if last > 15 then
@@ -1948,7 +1971,7 @@ local function CreateListPane()
             Cell.Fire("UpdateIndicators", F.GetNotifiedLayoutName(currentLayout), indicatorName, "remove", auraType)
             tremove(currentLayoutTable["indicators"], selected)
             LoadIndicatorList()
-            listButtons[1]:Click()
+            ClickFirstIndicatorButton()
         end, nil, true)
         popup:SetPoint("TOPLEFT", 117, -187)
     end)
@@ -2081,6 +2104,18 @@ if Cell.isRetail or Cell.isMists then
         ["actions"] = {"|cffb7b7b7"..L["Play animation when the unit uses a specific spell/item. The list is global shared, not layout-specific."], "enabled", "actionsPreview", "actionsList"},
         ["healthThresholds"] = {"enabled", "thresholds", "thickness"},
         ["missingBuffs"] = {"|cffb7b7b7"..(L["%s in Utilities must be enabled to make this indicator work."]:format(Cell.GetAccentColorString()..L["Buff Tracker"].."|r")), "enabled", "size-square", "orientation", "position", "frameLevel"},
+        --! 虚弱灵魂（9.9.17 起纯引擎过滤）：不再有增益/法术列表，也没有那行滚动说明。
+        --! 过滤条件（来源 + 最长 16 秒）全在 C 侧，面板上只留来源和外观。
+        ["weakenedSoul"] = {
+            "warning:"..(L["weakenedSoulWarning"] or ""),
+            "enabled",
+            "weakenedSoulSource",
+            "animationStyle",
+            "checkbutton:showDuration",
+            "size-square",
+            "position",
+            "font2:durationFont",
+        },
         ["targetedSpellBars"] = {"|cffb7b7b7"..L["Shows one floating bar per tracked enemy cast, with its target's name -- doesn't try to highlight the targeted unit's own frame like \"Targeted Spells\" does. Every cast is shown; the spell list below and \"important\" casts (Blizzard's own flag, mostly Mythic+/raid mechanics) only affect sorting and the color marking, never whether something shows at all."], "enabled", "targetedSpellBarsPreview", "targetedSpellBarsWhere", "targetedSpellBarsSort", "checkbutton:showIcon", "checkbutton2:showTargetText", "num:20", "targetedSpellBarsSize", "orientation", "color-alpha", "targetedSpellBarsImportantColor", "targetedSpellsList", "targetedSpellBarsListInfo"},
         -- Mirrors Blizzard's own raid/party-frame ping marker onto the unit button.
         ["pingIcon"] = {"|cffb7b7b7"..L["Shows Blizzard's own ping marker (Attack, Warning, On My Way, ...) on the unit's Cell frame when a group member pings them. Requires Blizzard's hidden default raid frames to keep running in the background -- toggling this on after \"Hide Blizzard Raid/Party Frames\" already stripped their events needs a /reload."], "enabled", "size-square", "position", "frameLevel"},
@@ -2130,6 +2165,18 @@ elseif Cell.isCata or Cell.isWrath then
         ["actions"] = {"|cffb7b7b7"..L["Play animation when the unit uses a specific spell/item. The list is global shared, not layout-specific."], "enabled", "actionsPreview", "actionsList"},
         ["healthThresholds"] = {"enabled", "thresholds", "thickness"},
         ["missingBuffs"] = {"|cffb7b7b7"..(L["%s in Utilities must be enabled to make this indicator work."]:format(Cell.GetAccentColorString()..L["Buff Tracker"].."|r")), "enabled", "size-square", "orientation", "position", "frameLevel"},
+        --! 虚弱灵魂（9.9.17 起纯引擎过滤）：不再有增益/法术列表，也没有那行滚动说明。
+        --! 过滤条件（来源 + 最长 16 秒）全在 C 侧，面板上只留来源和外观。
+        ["weakenedSoul"] = {
+            "warning:"..(L["weakenedSoulWarning"] or ""),
+            "enabled",
+            "weakenedSoulSource",
+            "animationStyle",
+            "checkbutton:showDuration",
+            "size-square",
+            "position",
+            "font2:durationFont",
+        },
     }
 elseif Cell.isVanilla or Cell.isTBC then
     indicatorSettings = {
@@ -2170,8 +2217,22 @@ elseif Cell.isVanilla or Cell.isTBC then
         ["actions"] = {"|cffb7b7b7"..L["Play animation when the unit uses a specific spell/item. The list is global shared, not layout-specific."], "enabled", "actionsPreview", "actionsList"},
         ["healthThresholds"] = {"enabled", "thresholds", "thickness"},
         ["missingBuffs"] = {"|cffb7b7b7"..(L["%s in Utilities must be enabled to make this indicator work."]:format(Cell.GetAccentColorString()..L["Buff Tracker"].."|r")), "enabled", "size-square", "orientation", "position", "frameLevel"},
+        --! 虚弱灵魂（9.9.17 起纯引擎过滤）：不再有增益/法术列表，也没有那行滚动说明。
+        --! 过滤条件（来源 + 最长 16 秒）全在 C 侧，面板上只留来源和外观。
+        ["weakenedSoul"] = {
+            "warning:"..(L["weakenedSoulWarning"] or ""),
+            "enabled",
+            "weakenedSoulSource",
+            "animationStyle",
+            "checkbutton:showDuration",
+            "size-square",
+            "position",
+            "font2:durationFont",
+        },
     }
 end
+
+local wsDiagPrinted = false
 
 local function ShowIndicatorSettings(id)
     -- if selected == id then return end
@@ -2376,13 +2437,16 @@ local function ShowIndicatorSettings(id)
             end
         end
 
-        if indicatorName ~= "raidDebuffs" and indicatorType ~= "highlightDebuffs" then
+        --! weakenedSoul 由引擎容器绘制（9.9.17 起），castBy / trackByName / keepInHealers 都无意义；
+        --! 而且它们复用的是单例控件（checkbutton / checkbutton2），插进来会和本面板
+        --! 自己的复选框抢同一个 frame，导致排位时 Cannot anchor to itself。
+        if indicatorName ~= "raidDebuffs" and indicatorType ~= "highlightDebuffs" and indicatorName ~= "weakenedSoul" then
             tinsert(settingsTable, 2, "castBy")
         end
 
         --! "Healers"-named indicators skip these on Retail only (they auto-feed the native Healers
         --! panel there); Classic needs "Track by name" since every spell rank is its own spell ID.
-        if indicatorTable["auraType"] == "buff" and not (Cell.isRetail and indicatorTable["name"] == "Healers") then
+        if indicatorTable["auraType"] == "buff" and indicatorName ~= "weakenedSoul" and not (Cell.isRetail and indicatorTable["name"] == "Healers") then
             tinsert(settingsTable, 3, "checkbutton2:trackByName")
             if Cell.isRetail then
                 tinsert(settingsTable, 4, "checkbutton:keepInHealers:" .. (L["keepInHealersTip"] or ""))
@@ -2392,19 +2456,28 @@ local function ShowIndicatorSettings(id)
         -- tips
         -- "glow disabled on Retail" warning removed: Retail Glow works again via the native
         -- engine's own single-style glow (EngineGlow.lua).
-        tinsert(settingsTable, 1, "|cffb7b7b7"..L["The priority of spells decreases from top to bottom."].." "..L["Indicator settings are part of Layout settings which are account-wide."])
+        --! tips 也是单例：列表里已经有一条监视列表说明，再插一条会重复占用同一个 frame。
+        if indicatorName ~= "weakenedSoul" then
+            tinsert(settingsTable, 1, "|cffb7b7b7"..L["The priority of spells decreases from top to bottom."].." "..L["Indicator settings are part of Layout settings which are account-wide."])
+        end
     end
 
     local widgets = Cell.CreateIndicatorSettings(settingsFrame.scrollFrame.content, settingsTable)
 
     local last
     for i, w in pairs(widgets) do
-        if last then
-            w:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, P.Scale(-10))
-        else
-            w:SetPoint("TOPLEFT")
+        --! 定位也要护住：任何一处抛错都会让后面的设置项永远排不上位（看不见）。
+        local posOK, posErr = pcall(function()
+            if last and w ~= last then
+                w:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, P.Scale(-10))
+            elseif not last then
+                w:SetPoint("TOPLEFT")
+            end
+            w:SetPoint("RIGHT")
+        end)
+        if not posOK and indicatorName == "weakenedSoul" then
+            F.Print("|cffff4040[Cell] 设置项排位失败：|r" .. tostring(settingsTable[i]) .. " — " .. tostring(posErr))
         end
-        w:SetPoint("RIGHT")
         last = w
 
         local currentSetting = settingsTable[i]
@@ -2454,6 +2527,14 @@ local function ShowIndicatorSettings(id)
                 end
             end)
 
+        -- 虚弱灵魂：来源（任何人 / 我）
+        elseif currentSetting == "weakenedSoulSource" then
+            w:SetDBValue(indicatorTable["source"] or "any")
+            w:SetFunc(function(value)
+                indicatorTable["source"] = value
+                Cell.Fire("UpdateIndicators", notifiedLayout, indicatorName, "source", value)
+            end)
+
         -- checkbutton + thickness slider combined in one box
         elseif string.find(currentSetting, "^checkbutton%-thickness") then
             local _, setting, tooltip = string.split(":", currentSetting)
@@ -2498,7 +2579,6 @@ local function ShowIndicatorSettings(id)
                     Cell.Fire("UpdateIndicators", notifiedLayout, indicatorName, "checkbutton", "debuffsCastByMe", value)
                 end)
             end
-
         -- font
         elseif currentSetting == "font" or currentSetting == "font-noOffset" then
             w:SetDBValue(indicatorTable["font"])
@@ -2942,7 +3022,15 @@ local function ShowIndicatorSettings(id)
         if not widgetOK then
             w:Hide()
             F.Debug("IndicatorSettings widget failed:", currentSetting, widgetErr)
+            if indicatorName == "weakenedSoul" then
+                F.Print("|cffff4040[Cell] 设置项取值失败：|r" .. tostring(currentSetting) .. " — " .. tostring(widgetErr))
+            end
         end
+    end
+
+    if indicatorName == "weakenedSoul" and not wsDiagPrinted then
+        wsDiagPrinted = true
+        F.Print(string.format("[WS] 设置面板：%d 条设置 / %d 个控件", #settingsTable, #widgets))
     end
 
     Cell.UpdateIndicatorSettingsHeight()
@@ -2992,8 +3080,24 @@ local function MoveIndicator(from, to)
     ListHighlightFn(selected)
 end
 
-LoadIndicatorList = function()
+local function BuildIndicatorList()
     F.Debug("|cffff7777LoadIndicatorList:|r", currentLayout)
+
+    --! 单条坏数据不该让整个列表变空白：先把"根本不是 table"的条目就地清掉。
+    --! （登录时 RepairLayouts 已经清过一轮；这里是给 /reload 之后才坏、或者
+    --!  UI 先于修复打开的情况兜底。）
+    do
+        local list = currentLayoutTable and currentLayoutTable["indicators"]
+        if type(list) ~= "table" then
+            if currentLayoutTable then
+                currentLayoutTable["indicators"] = F.Copy(Cell.defaults.layout["indicators"])
+            end
+        else
+            for i, entry in pairs(list) do
+                if type(entry) ~= "table" then list[i] = nil end
+            end
+        end
+    end
     listFrame.scrollFrame:Reset()
     currentLayoutIssueReport = F.GetCompatibilityLayoutIssues and F.GetCompatibilityLayoutIssues(currentLayout)
 
@@ -3067,16 +3171,22 @@ LoadIndicatorList = function()
 
         local b = listButtons[i]
 
+        --! SetText(nil) 会直接抛错，而一条抛错就够让整个列表变成空白
+        local label = t["name"]
+        if type(label) ~= "string" or label == "" then
+            label = t["indicatorName"] or "?"
+        end
+
         if t["type"] == "built-in" then
             b.isBuiltIn = true
-            b:SetText(L[t["name"]])
+            b:SetText(L[label])
             b:GetFontString():ClearAllPoints()
             b:GetFontString():SetPoint("LEFT", 5, 0)
             b:GetFontString():SetPoint("RIGHT", -5, 0)
             b.typeIcon:Hide()
         else
             b.isBuiltIn = false
-            b:SetText(t["name"])
+            b:SetText(label)
             b:GetFontString():ClearAllPoints()
             b:GetFontString():SetPoint("LEFT", 5, 0)
             b:GetFontString():SetPoint("RIGHT", b.typeIcon, "LEFT", -2, 0)
@@ -3180,6 +3290,10 @@ LoadIndicatorList = function()
         if not currentLayoutTable["indicators"][id] then return end
 
         local i = F.BD(previewButton).indicators[currentLayoutTable["indicators"][id]["indicatorName"]]
+        --! 预览按钮里不一定有这一条：老存档迁移补进来的内置、或自定义指示器，可能没在预览里建出来。
+        --! 以前直接 i:Show()，一旦为 nil 整个 Click 就在这里中断，
+        --! 右侧“指示器设置”面板永远填不上，玩家看到的就是空白。
+        if not i then return end
 
         -- always show selected indicator
         i:Show()
@@ -3236,6 +3350,7 @@ LoadIndicatorList = function()
         if not currentLayoutTable["indicators"][id] then return end  -- blacklist or unknown
 
         local i = F.BD(previewButton).indicators[currentLayoutTable["indicators"][id]["indicatorName"]]
+        if not i then return end -- 预览里没这条，别让 Click 中途中断
 
         if CellDB["indicatorPreview"]["showAll"] and i.enabled then
             -- show all enabled if showAll
@@ -3272,6 +3387,96 @@ LoadIndicatorList = function()
             end
         end
     end)
+
+    return n or 0
+end
+
+--! 画不出任何一行时，把原因写到列表区域里，别留一块白板让玩家猜。
+local listBuildErrorText
+local function ShowListBuildFailure(reason)
+    if not listBuildErrorText and listFrame then
+        listBuildErrorText = listFrame:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET_SMALL")
+        listBuildErrorText:SetPoint("TOPLEFT", 4, -6)
+        listBuildErrorText:SetPoint("TOPRIGHT", -4, -6)
+        listBuildErrorText:SetJustifyH("LEFT")
+        listBuildErrorText:SetSpacing(3)
+    end
+    if listBuildErrorText then
+        listBuildErrorText:SetText("|cffff6b6b" .. (L["Indicator list could not be built; the saved data has been reset to defaults."] or "Indicator list could not be built.")
+            .. "|r\n|cffb7b7b7" .. tostring(reason or "") .. "|r")
+        listBuildErrorText:Show()
+    end
+    F.Print("|cffff6b6bCell|r " .. (L["Indicator list could not be built; the saved data has been reset to defaults."]
+        or "Indicator list could not be built.") .. " |cffb7b7b7(" .. tostring(reason or "") .. ")|r")
+end
+
+local function HideListBuildFailure()
+    if listBuildErrorText then listBuildErrorText:SetText("") end
+end
+
+LoadIndicatorList = function()
+    --! 界面还没建出来时不要走下面的兜底：那时候"画不出列表"是正常的，
+    --! 真去重建布局就等于每次登录都清一次玩家的存档。
+    if not listFrame then
+        --! 连列表容器都没有 = ShowTab 的 CreateListPane 抛错了。以前这里静默 return，
+        --! 玩家只看到一个空页签，不知道怎么自救。给一次明确提示（每次会话只提示一次）。
+        if not buildFailNotified then
+            buildFailNotified = true
+            F.Print("|cffff6b6bCell|r " .. (L["The indicator tab failed to build. Type /cell reset to restore default settings."]
+                or "The indicator tab failed to build. Type /cell reset to restore default settings."))
+        end
+        return
+    end
+    --! 布局表缺失 = 这一页必然是白板，先在内存里补出来（不写存档里的其它东西）
+    if type(currentLayoutTable) ~= "table" and F.EnsureLayout then
+        local healed, healedName = F.EnsureLayout(Cell.vars.currentLayout)
+        if healed then
+            currentLayoutTable = healed
+            currentLayout = healedName
+            Cell.vars.currentLayout = healedName
+            Cell.vars.currentLayoutTable = healed
+        end
+    end
+    if type(currentLayoutTable) ~= "table" then return end
+
+    local ok, result = pcall(BuildIndicatorList)
+    local n = ok and (tonumber(result) or 0) or 0
+    if n > 0 then
+        HideListBuildFailure()
+        if Cell.vars then Cell.vars.lastIndicatorListError = nil end
+        return
+    end
+
+    -- 一行都没有 = 这个布局的存档已经不可用，或者数据把列表构建整个打断了。
+    -- 白板比丢布局更糟：按默认重建当前布局再画一次，旧数据留一份在
+    -- CellDB.brokenLayouts 里（只用于事后取证，不参与任何读取）。
+    local rebuilt = currentLayout and F.ForceRebuildLayout and F.ForceRebuildLayout(currentLayout)
+    if rebuilt then
+        currentLayoutTable = (CellDB["layouts"] and CellDB["layouts"][currentLayout]) or currentLayoutTable
+        ok, result = pcall(BuildIndicatorList)
+        n = ok and (tonumber(result) or 0) or 0
+        if n > 0 then
+            HideListBuildFailure()
+            return
+        end
+    end
+
+    -- 最后一招：布局表本身还在、但 indicators 的内容让构建整个炸了（例如条目是
+    -- 用户函数、或循环引用）。这里直接把 indicators 换回默认再画一次 ——
+    -- 内置指示器位置丢了可以再摆，白板是彻底没法用。
+    if type(currentLayoutTable) == "table" and type(Cell.defaults.layout) == "table"
+        and type(Cell.defaults.layout["indicators"]) == "table" then
+        currentLayoutTable["indicators"] = F.Copy(Cell.defaults.layout["indicators"])
+        ok, result = pcall(BuildIndicatorList)
+        n = ok and (tonumber(result) or 0) or 0
+        if n > 0 then
+            HideListBuildFailure()
+            Cell.Fire("UpdateIndicators", currentLayout)
+            return
+        end
+    end
+
+    ShowListBuildFailure(ok and "0 rows" or tostring(result))
 end
 
 -------------------------------------------------
@@ -3280,37 +3485,75 @@ end
 local init
 local function ShowTab(tab)
     if tab == "indicators" then
-        if not init then
-            init = true
-            CreatePreviewButton()
-            CreateLayoutPane()
-            CreateSyncPane()
-            CreateListPane()
-            CreateSettingsPane()
-            -- texplore(masters)
-            previewScaleSlider:SetValue(CellDB["indicatorPreview"]["scale"])
-            previewShowAllCB:SetChecked(CellDB["indicatorPreview"]["showAll"])
-            previewButton:SetScale(CellDB["indicatorPreview"]["scale"])
+        --! 布局表为 nil 时，指示器列表一列都不建、右边设置面板也一起空 —— 而且不报错，
+        --! 玩家只能看到"两个空白 + 两个叹号"。老存档（自动切换指向已删除的布局名、
+        --! 或者布局表来自别的分支）就会这样。打开这个页签就先自愈，绝不留 nil。
+        --! 只改 Cell.vars，不碰本文件的 local：下面 noUpdateIndicators 靠两者比较来判断
+        --! 要不要重画列表，提前把 local 对齐会变成"首次打开列表空白"。
+        if type(Cell.vars.currentLayoutTable) ~= "table" and F.EnsureLayout then
+            local healed, healedName = F.EnsureLayout(Cell.vars.currentLayout)
+            if healed then
+                Cell.vars.currentLayout = healedName
+                Cell.vars.currentLayoutTable = healed
+            end
         end
 
-        LoadLayoutDropdown()
+        if not init then
+            --! init 必须在"全部面板都建出来"之后才置 true。以前是先置 true 再建：
+            --! 中途任何一步抛错（老存档缺键、控件单例冲突……），init 就永远是 true，
+            --! 于是下次打开页签直接跳过创建 —— 左边列表容器没有、右边设置面板也没有，
+            --! 就是玩家截图里那两个空白，而且一次错、终身错，只有 /reload 能重来。
+            local builders = {
+                CreatePreviewButton,
+                CreateLayoutPane,
+                CreateSyncPane,
+                CreateListPane,
+                CreateSettingsPane,
+            }
+            local allBuilt = true
+            for _, build in ipairs(builders) do
+                local built, buildErr = pcall(build)
+                if not built then
+                    allBuilt = false
+                    F.Debug("|cffff7777IndicatorsTab build failed:|r", buildErr)
+                    Cell.vars.lastIndicatorListError = tostring(buildErr)
+                end
+            end
+            if allBuilt then
+                init = true
+                --! 这几行也读存档，单独护住：它们挂了不该让整个页签永远空着。
+                pcall(function()
+                    previewScaleSlider:SetValue(CellDB["indicatorPreview"]["scale"])
+                    previewShowAllCB:SetChecked(CellDB["indicatorPreview"]["showAll"])
+                    previewButton:SetScale(CellDB["indicatorPreview"]["scale"])
+                end)
+            end
+        end
+
+        SafeCall(LoadLayoutDropdown)
         indicatorsTab:Show()
 
-        local noUpdateIndicators = currentLayout == Cell.vars.currentLayout
+        --! 「布局没变就跳过重画」这条捷径必须加一个前提：列表里真的有按钮。
+        --! 否则一次失败就永久白板 —— 第一次打开时 currentLayout 已经被设成目标布局
+        --! （哪怕列表一行都没画出来），之后每次打开都满足 noUpdateIndicators，
+        --! 于是在 LoadIndicatorList 之前就 return 了，字体/列表/右侧面板永远不重建。
+        local noUpdateIndicators = init and currentLayout == Cell.vars.currentLayout
         currentLayout = Cell.vars.currentLayout
         currentLayoutTable = Cell.vars.currentLayoutTable
-        LoadSyncDropdown()
+        SafeCall(LoadSyncDropdown)
 
         -- always re-apply, even if the layout hasn't changed -- otherwise a
         -- tab switch away and back leaves the preview health bar uncolored
-        UpdatePreviewButton()
-        if noUpdateIndicators then return end
+        SafeCall(UpdatePreviewButton)
+        if noUpdateIndicators and next(listButtons) ~= nil and not Cell.vars.lastIndicatorListError then return end
 
-        UpdateIndicators(true)
+        SafeCall(UpdateIndicators, true)
 
-        layoutDropdown:SetSelected(currentLayout == "default" and _G.DEFAULT or currentLayout)
+        SafeCall(function()
+            layoutDropdown:SetSelected(currentLayout == "default" and _G.DEFAULT or currentLayout)
+        end)
         LoadIndicatorList()
-        listButtons[1]:Click()
+        ClickFirstIndicatorButton()
         -- texplore(previewButton)
     else
         indicatorsTab:Hide()
@@ -3321,15 +3564,18 @@ Cell.RegisterCallback("ShowOptionsTab", "IndicatorsTab_ShowTab", ShowTab)
 function F.ReloadIndicatorList()
     if not init then return end
     if indicatorsTab:IsShown() then
+        --! 不在这里挡 nil 布局表：LoadIndicatorList 自己会 EnsureLayout + 兜底重建。
+        --! 挡在这里只会让"布局表坏了"这件事连一次修复机会都没有。
         LoadIndicatorList()
         listFrame.scrollFrame:ScrollToBottom()
-        listButtons[#currentLayoutTable["indicators"]]:Click()
+        local lastBtn = listButtons[#listButtons]
+        if lastBtn then lastBtn:Click() end
     else
         indicatorsTab:SetScript("OnShow", function()
             indicatorsTab:SetScript("OnShow", nil)
-            UpdateIndicators(true)
+            SafeCall(UpdateIndicators, true)
             LoadIndicatorList()
-            listButtons[1]:Click()
+            ClickFirstIndicatorButton()
         end)
     end
 end
@@ -3337,7 +3583,7 @@ end
 function F.ReloadIndicatorOptions(index)
     if not init then return end
     if selected == index then
-        listButtons[index]:Click()
+        if listButtons[index] then listButtons[index]:Click() end
     end
 end
 
@@ -3385,7 +3631,7 @@ local function IndicatorsChanged(layout)
         UpdateIndicators(true)
         -- reload list
         LoadIndicatorList()
-        listButtons[1]:Click()
+        ClickFirstIndicatorButton()
     end
 end
 Cell.RegisterCallback("IndicatorsChanged", "IndicatorsTab_IndicatorsChanged", IndicatorsChanged)

@@ -2,6 +2,7 @@ local _, Cell = ...
 if not Cell.isMidnight then return end
 
 local F = Cell.funcs
+local L = Cell.L
 
 local max = max
 local tinsert = tinsert
@@ -35,10 +36,10 @@ end
 
 local function StatusText(flag, activeText, clearText)
     if flag then
-        return Colorize(activeText or "active", "|cFFFF3030")
+        return Colorize(activeText or L["on"], "|cFFFF3030")
     end
 
-    return Colorize(clearText or "clear", "|cFF80FF00")
+    return Colorize(clearText or L["off"], "|cFF80FF00")
 end
 
 local function SoftText(text)
@@ -47,18 +48,18 @@ end
 
 local function AgeText(timestamp)
     if not timestamp or timestamp <= 0 then
-        return SoftText("never")
+        return SoftText(L["never"])
     end
 
-    return F.SecondsToTime(max(0, time() - timestamp)) .. " ago"
+    return (L["%s ago"]):format(F.SecondsToTime(max(0, time() - timestamp)))
 end
 
 local function AgeTextPlain(timestamp)
     if not timestamp or timestamp <= 0 then
-        return "never"
+        return L["never"]
     end
 
-    return F.SecondsToTime(max(0, time() - timestamp)) .. " ago"
+    return (L["%s ago"]):format(F.SecondsToTime(max(0, time() - timestamp)))
 end
 
 local function NormalizeFullName(name)
@@ -166,11 +167,11 @@ end
 
 local function BuildRestrictionText()
     local lines = {
-        "Aura restrictions: " .. StatusText(F.IsAuraRestricted()),
-        "Cooldown restrictions: " .. StatusText(F.IsCooldownRestricted()),
-        "Comm restrictions: " .. StatusText(F.IsCommRestricted()),
-        "Secret context: " .. StatusText(F.IsSecretContextActive()),
-        "Group channel: " .. SoftText(F.GetGroupCommChannel() or "none"),
+        L["Aura restrictions: "] .. StatusText(F.IsAuraRestricted()),
+        L["Cooldown restrictions: "] .. StatusText(F.IsCooldownRestricted()),
+        L["Comm restrictions: "] .. StatusText(F.IsCommRestricted()),
+        L["Secret context: "] .. StatusText(F.IsSecretContextActive()),
+        L["Group channel: "] .. SoftText(F.GetGroupCommChannel() or L["none"]),
     }
 
     return table.concat(lines, "\n")
@@ -178,17 +179,17 @@ end
 
 local function BuildQueueText(snapshot)
     local lines = {
-        "Pending messages: " .. SoftText(snapshot.size),
-        "Flush state: " .. StatusText(F.IsCommRestricted(), "waiting", "ready"),
-        "Last queued: " .. AgeText(snapshot.lastQueuedAt),
-        "Last flush: " .. AgeText(snapshot.lastFlushAt),
+        L["Pending messages: "] .. SoftText(snapshot.size),
+        L["Flush state: "] .. StatusText(F.IsCommRestricted(), L["waiting"], L["ready"]),
+        L["Last queued: "] .. AgeText(snapshot.lastQueuedAt),
+        L["Last flush: "] .. AgeText(snapshot.lastFlushAt),
     }
 
     local prefixCounts = GetSortedPrefixCounts(snapshot.prefixCounts)
     if #prefixCounts == 0 then
-        tinsert(lines, "Prefixes: " .. SoftText("queue is empty"))
+        tinsert(lines, L["Prefixes: "] .. SoftText(L["queue is empty"]))
     else
-        tinsert(lines, "Prefixes:")
+        tinsert(lines, L["Prefixes:"])
         for _, info in ipairs(prefixCounts) do
             tinsert(lines, ("  %s x%d"):format(info.prefix, info.count))
         end
@@ -204,20 +205,20 @@ local function BuildVersionsText(snapshot)
     local lines = {}
     local newer, older = {}, {}
 
-    tinsert(lines, "Your version: " .. SoftText(Cell.version or "?"))
-    tinsert(lines, "Last request: " .. AgeText(snapshot.lastVersionRequestAt))
-    tinsert(lines, "Last broadcast: " .. AgeText(snapshot.lastVersionBroadcastAt))
-    tinsert(lines, "Responders: " .. SoftText(("%d/%d"):format(#entries, #sortedMembers)))
+    tinsert(lines, L["Your version: "] .. SoftText(Cell.version or "?"))
+    tinsert(lines, L["Last request: "] .. AgeText(snapshot.lastVersionRequestAt))
+    tinsert(lines, L["Last broadcast: "] .. AgeText(snapshot.lastVersionBroadcastAt))
+    tinsert(lines, L["Responders: "] .. SoftText(("%d/%d"):format(#entries, #sortedMembers)))
 
     if #missing > 0 then
-        tinsert(lines, "Missing data: " .. SoftText(table.concat(missing, ", ")))
+        tinsert(lines, L["Missing data: "] .. SoftText(table.concat(missing, ", ")))
     else
-        tinsert(lines, "Missing data: " .. SoftText("none"))
+        tinsert(lines, L["Missing data: "] .. SoftText(L["none"]))
     end
 
     if #entries == 0 then
         tinsert(lines, "")
-        tinsert(lines, SoftText("No sync data received yet. Click Refresh Versions to query the group."))
+        tinsert(lines, SoftText(L["No sync data received yet. Click Refresh Versions to query the group."]))
         return table.concat(lines, "\n")
     end
 
@@ -225,13 +226,13 @@ local function BuildVersionsText(snapshot)
     for _, entry in ipairs(entries) do
         local status
         if entry.info.versionNum > Cell.versionNum then
-            status = Colorize("newer", "|cFFFF3030")
+            status = Colorize(L["newer"], "|cFFFF3030")
             tinsert(newer, F.ToShortName(entry.name))
         elseif entry.info.versionNum < Cell.versionNum then
-            status = Colorize("older", "|cFFFFD100")
+            status = Colorize(L["older"], "|cFFFFD100")
             tinsert(older, F.ToShortName(entry.name))
         else
-            status = Colorize("ok", "|cFF80FF00")
+            status = Colorize(L["ok"], "|cFF80FF00")
         end
 
         tinsert(lines, ("%s  %s  %s  %s"):format(
@@ -244,11 +245,11 @@ local function BuildVersionsText(snapshot)
 
     if #newer > 0 then
         tinsert(lines, "")
-        tinsert(lines, "Newer than you: " .. SoftText(table.concat(newer, ", ")))
+        tinsert(lines, L["Newer than you: "] .. SoftText(table.concat(newer, ", ")))
     end
 
     if #older > 0 then
-        tinsert(lines, "Older than you: " .. SoftText(table.concat(older, ", ")))
+        tinsert(lines, L["Older than you: "] .. SoftText(table.concat(older, ", ")))
     end
 
     return table.concat(lines, "\n")
@@ -343,24 +344,24 @@ function F.PrintMidnightDiagnostics()
         tinsert(prefixSummary, ("%s x%d"):format(info.prefix, info.count))
     end
 
-    F.Print(("Midnight restrictions: aura=%s, cooldown=%s, comm=%s, secret=%s, channel=%s."):format(
-        F.IsAuraRestricted() and "active" or "clear",
-        F.IsCooldownRestricted() and "active" or "clear",
-        F.IsCommRestricted() and "active" or "clear",
-        F.IsSecretContextActive() and "active" or "clear",
-        F.GetGroupCommChannel() or "none"
+    F.Print((L["Midnight restrictions: aura=%s, cooldown=%s, comm=%s, secret=%s, channel=%s."]):format(
+        F.IsAuraRestricted() and L["on"] or L["off"],
+        F.IsCooldownRestricted() and L["on"] or L["off"],
+        F.IsCommRestricted() and L["on"] or L["off"],
+        F.IsSecretContextActive() and L["on"] or L["off"],
+        F.GetGroupCommChannel() or L["none"]
     ))
-    F.Print(("Midnight queue: %d pending, last queued %s, last flush %s."):format(
+    F.Print((L["Midnight queue: %d pending, last queued %s, last flush %s."]):format(
         queueSnapshot.size,
         AgeTextPlain(queueSnapshot.lastQueuedAt),
         AgeTextPlain(queueSnapshot.lastFlushAt)
     ))
 
     if #prefixSummary > 0 then
-        F.Print("Queued prefixes: " .. table.concat(prefixSummary, ", "))
+        F.Print(L["Queued prefixes: "] .. table.concat(prefixSummary, ", "))
     end
 
-    F.Print(("Midnight versions: %d/%d responders, last request %s, last broadcast %s."):format(
+    F.Print((L["Midnight versions: %d/%d responders, last request %s, last broadcast %s."]):format(
         #entries,
         #sortedMembers,
         AgeTextPlain(versionSnapshot.lastVersionRequestAt),
@@ -368,7 +369,7 @@ function F.PrintMidnightDiagnostics()
     ))
 
     if #missing > 0 then
-        F.Print("Missing version data: " .. table.concat(missing, ", "))
+        F.Print(L["Missing version data: "] .. table.concat(missing, ", "))
     end
 end
 
@@ -376,12 +377,12 @@ function F.ShowMidnightTestCVars()
     F.ShowMidnightTools()
 
     local popup = Cell.CreateNotificationPopup(Cell.frames.utilitiesTab, 360,
-        "Midnight restriction test CVars:\n\n" ..
+        L["Midnight restriction test CVars:"] .. "\n\n" ..
         "/run SetCVar(\"secretCombatRestrictionsForced\", 1)\n" ..
         "/run SetCVar(\"secretEncounterRestrictionsForced\", 1)\n" ..
         "/run SetCVar(\"secretChallengeModeRestrictionsForced\", 1)\n" ..
         "/run SetCVar(\"secretPvPMatchRestrictionsForced\", 1)\n\n" ..
-        "Reset again with the same command using 0 instead of 1.",
+        L["Reset again with the same command using 0 instead of 1."],
         true
     )
     popup:ClearAllPoints()
@@ -418,9 +419,9 @@ local function CreateQueueIndicator()
     queueIndicator:SetScript("OnClick", function(_, button)
         if button == "RightButton" then
             if F.FlushCommQueue() then
-                F.Print("Midnight comm queue flushed.")
+                F.Print(L["Midnight comm queue flushed."])
             else
-                F.Print("Midnight comm queue is still blocked by restrictions.")
+                F.Print(L["Midnight comm queue is still blocked by restrictions."])
             end
             UpdateMidnightTools()
         else
@@ -433,18 +434,18 @@ local function CreateQueueIndicator()
 
         CellTooltip:SetOwner(self, "ANCHOR_NONE")
         CellTooltip:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 0, 3)
-        CellTooltip:AddLine("Midnight Sync Queue")
-        CellTooltip:AddLine(("Pending messages: %d"):format(snapshot.size))
-        CellTooltip:AddLine("Comm restrictions: " .. (F.IsCommRestricted() and "active" or "clear"))
-        CellTooltip:AddLine("Last queued: " .. AgeTextPlain(snapshot.lastQueuedAt))
-        CellTooltip:AddLine("Last flush: " .. AgeTextPlain(snapshot.lastFlushAt))
+        CellTooltip:AddLine(L["Midnight Sync Queue"])
+        CellTooltip:AddLine((L["Pending messages: %d"]):format(snapshot.size))
+        CellTooltip:AddLine(L["Comm restrictions: "] .. (F.IsCommRestricted() and L["on"] or L["off"]))
+        CellTooltip:AddLine(L["Last queued: "] .. AgeTextPlain(snapshot.lastQueuedAt))
+        CellTooltip:AddLine(L["Last flush: "] .. AgeTextPlain(snapshot.lastFlushAt))
 
         for _, info in ipairs(prefixCounts) do
             CellTooltip:AddLine(("%s x%d"):format(info.prefix, info.count), 0.7, 0.7, 0.7)
         end
 
-        CellTooltip:AddLine("Left-Click: open Midnight Tools", 1, 0.71, 0.77)
-        CellTooltip:AddLine("Right-Click: flush queue", 1, 0.71, 0.77)
+        CellTooltip:AddLine(L["Left-Click: open Midnight Tools"], 1, 0.71, 0.77)
+        CellTooltip:AddLine(L["Right-Click: flush queue"], 1, 0.71, 0.77)
         CellTooltip:Show()
     end)
     queueIndicator:HookScript("OnLeave", function()
@@ -456,61 +457,61 @@ end
 local function CreateMidnightToolsPane()
     EnsureMidnightToolsDB()
 
-    mtPane = Cell.CreateTitledPane(Cell.frames.utilitiesTab, "Midnight Tools", 422, 520)
+    mtPane = Cell.CreateTitledPane(Cell.frames.utilitiesTab, L["Midnight Tools"], 422, 520)
     mtPane:SetPoint("TOPLEFT")
 
-    local restrictionPane = Cell.CreateTitledPane(mtPane, "Restrictions", 198, 112)
+    local restrictionPane = Cell.CreateTitledPane(mtPane, L["Restrictions"], 198, 112)
     restrictionPane:SetPoint("TOPLEFT", 5, -25)
     restrictionText = CreateTextBlock(restrictionPane)
 
-    local queuePane = Cell.CreateTitledPane(mtPane, "Queued Sync", 204, 112)
+    local queuePane = Cell.CreateTitledPane(mtPane, L["Queued Sync"], 204, 112)
     queuePane:SetPoint("TOPLEFT", restrictionPane, "TOPRIGHT", 10, 0)
     queueText = CreateTextBlock(queuePane)
 
-    local actionsPane = Cell.CreateTitledPane(mtPane, "Actions", 412, 74)
+    local actionsPane = Cell.CreateTitledPane(mtPane, L["Actions"], 412, 74)
     actionsPane:SetPoint("TOPLEFT", restrictionPane, "BOTTOMLEFT", 0, -10)
 
-    local refreshBtn = Cell.CreateButton(actionsPane, "Refresh Versions", "accent", {97, 20})
+    local refreshBtn = Cell.CreateButton(actionsPane, L["Refresh Versions"], "accent", {97, 20})
     refreshBtn:SetPoint("TOPLEFT", 0, -24)
     refreshBtn:SetScript("OnClick", function()
         if F.RequestVersionDiagnostics() then
-            F.Print("Midnight sync diagnostics refresh requested.")
+            F.Print(L["Midnight sync diagnostics refresh requested."])
         else
-            F.Print("No group channel is available for Midnight sync diagnostics.")
+            F.Print(L["No group channel is available for Midnight sync diagnostics."])
         end
         UpdateMidnightTools()
     end)
 
-    local flushBtn = Cell.CreateButton(actionsPane, "Flush Queue", "accent", {97, 20})
+    local flushBtn = Cell.CreateButton(actionsPane, L["Flush Queue"], "accent", {97, 20})
     flushBtn:SetPoint("LEFT", refreshBtn, "RIGHT", 6, 0)
     flushBtn:SetScript("OnClick", function()
         if F.FlushCommQueue() then
-            F.Print("Midnight comm queue flushed.")
+            F.Print(L["Midnight comm queue flushed."])
         else
-            F.Print("Midnight comm queue is still blocked by restrictions.")
+            F.Print(L["Midnight comm queue is still blocked by restrictions."])
         end
         UpdateMidnightTools()
     end)
 
-    local printBtn = Cell.CreateButton(actionsPane, "Print Status", "accent", {97, 20})
+    local printBtn = Cell.CreateButton(actionsPane, L["Print Status"], "accent", {97, 20})
     printBtn:SetPoint("LEFT", flushBtn, "RIGHT", 6, 0)
     printBtn:SetScript("OnClick", function()
         F.PrintMidnightDiagnostics()
     end)
 
-    local cvarsBtn = Cell.CreateButton(actionsPane, "Test CVars", "accent", {97, 20})
+    local cvarsBtn = Cell.CreateButton(actionsPane, L["Test CVars"], "accent", {97, 20})
     cvarsBtn:SetPoint("LEFT", printBtn, "RIGHT", 6, 0)
     cvarsBtn:SetScript("OnClick", function()
         F.ShowMidnightTestCVars()
     end)
 
-    showQueueIndicatorCB = Cell.CreateCheckButton(actionsPane, "Show queue indicator", function(checked)
+    showQueueIndicatorCB = Cell.CreateCheckButton(actionsPane, L["Show queue indicator"], function(checked)
         CellDB["midnightTools"]["showQueueIndicator"] = checked
         UpdateQueueIndicator()
-    end, "Show a small queue badge near the Cell menu while sync messages are delayed.")
+    end, L["Show a small queue badge near the Cell menu while sync messages are delayed."])
     showQueueIndicatorCB:SetPoint("BOTTOMLEFT", 0, 0)
 
-    local versionsPane = Cell.CreateTitledPane(mtPane, "Group Sync Diagnostics", 412, 289)
+    local versionsPane = Cell.CreateTitledPane(mtPane, L["Group Sync Diagnostics"], 412, 289)
     versionsPane:SetPoint("TOPLEFT", actionsPane, "BOTTOMLEFT", 0, -10)
     Cell.CreateScrollFrame(versionsPane, -24, 0, {0, 0, 0, 0.2}, {0, 0, 0, 1})
     mtPane.scrollFrame = versionsPane.scrollFrame

@@ -1834,7 +1834,7 @@ local function UpdateListCompatibilityText()
     if not listCompatibilityText then return end
 
     if currentLayoutIssueReport and currentLayoutIssueReport.issueCount > 0 then
-        listCompatibilityText:SetText("|cffff6b6bCompatibility issues detected in this layout.|r\n|cffb7b7b7Hover red entries or open About > Compatibility.|r")
+        listCompatibilityText:SetText("|cffff6b6bCompatibility issues detected in this layout.|r\n|cffb7b7b7Hover red entries or type /cell diag.|r")
     else
         listCompatibilityText:SetText("")
     end

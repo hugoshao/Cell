@@ -26,6 +26,26 @@ Cell.animations = {}
 -- unit button data (SecureGroupHeader child frames; must exist before UnitButton)
 Cell.buttonData = Cell.buttonData or setmetatable({}, { __mode = "k" })
 
+--! 记下最后一条 Lua 报错，供 /cell diag 取证：玩家反馈"空白/叹号"时，没有报错原文
+--! 就只能靠猜（前两轮就是这么白猜的）。只保留最近一条，链路照旧转给原来的处理函数，
+--! 不影响暴雪或别的插件的报错显示。
+do
+    local ok, prev = pcall(geterrorhandler)
+    if ok and type(prev) == "function" and not Cell._errorHandlerHooked then
+        Cell._errorHandlerHooked = true
+        local ok2, setter = pcall(function() return seterrorhandler end)
+        if ok2 and type(setter) == "function" then
+            pcall(setter, function(msg)
+                Cell.vars.lastError = {
+                    msg = tostring(msg),
+                    time = (type(date) == "function") and date("%m-%d %H:%M:%S") or "?",
+                }
+                return prev(msg)
+            end)
+        end
+    end
+end
+
 function Cell.funcs.GetButtonData(button)
     if not button then
         return {}
@@ -154,6 +174,13 @@ CellParent:SetFrameLevel(0)
 -- layout
 -------------------------------------------------
 local delayedLayoutGroupType
+
+--! 幂等缓存：记录每个分组档「上一次真正铺过的布局名」。
+--! 组队/退组只是切档、布局名没变时，三套框体和三个光环模块都可以跳过重铺
+--! （各订阅者自己判断，见 Groups/*.lua 的 UpdateLayout 注册处）。
+--! 玩家改布局、登录、导入布局时 Fire 不带 reason，行为与以前完全一致。
+local lastLayoutByGroup = {}
+Cell._lastLayoutByGroup = lastLayoutByGroup
 local delayedFrame = CreateFrame("Frame")
 delayedFrame:SetScript("OnEvent", function()
     delayedFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
@@ -168,78 +195,147 @@ function F.UpdateLayout(layoutGroupType)
     else
         F.Debug("|cFF7CFC00F.UpdateLayout(\""..layoutGroupType.."\")")
 
-        if CellDB["layoutAutoSwitch"][Cell.vars.playerClass][Cell.vars.playerSpecID] then
-            Cell.vars.layoutAutoSwitchBy = "spec"
-            Cell.vars.layoutAutoSwitch = CellDB["layoutAutoSwitch"][Cell.vars.playerClass][Cell.vars.playerSpecID]
-        else
-            Cell.vars.layoutAutoSwitchBy = "role"
-            Cell.vars.layoutAutoSwitch = CellDB["layoutAutoSwitch"]["role"][Cell.vars.playerSpecRole]
+        --! 老存档的 layoutAutoSwitch 可能缺整张 role 表、缺某个分组键，甚至少一层结构。
+        --! 这里全部按"拿不到就用默认表"处理：以前直接索引，缺一个键就是
+        --! layout == nil -> currentLayoutTable == nil -> 指示器列表和设置面板一起空白。
+        local autoSwitchDB = CellDB["layoutAutoSwitch"]
+        if type(autoSwitchDB) ~= "table" then
+            autoSwitchDB = nil
+        end
+        local classTable = autoSwitchDB and autoSwitchDB[Cell.vars.playerClass]
+        local specTable = type(classTable) == "table" and classTable[Cell.vars.playerSpecID] or nil
+        local roleTable = (autoSwitchDB and type(autoSwitchDB["role"]) == "table")
+            and autoSwitchDB["role"][Cell.vars.playerSpecRole] or nil
+
+        if type(roleTable) ~= "table" and F.RepairAutoSwitch then
+            F.RepairAutoSwitch()
+            autoSwitchDB = CellDB["layoutAutoSwitch"]
+            roleTable = (type(autoSwitchDB) == "table" and type(autoSwitchDB["role"]) == "table")
+                and autoSwitchDB["role"][Cell.vars.playerSpecRole] or nil
         end
 
-        local layout = Cell.vars.layoutAutoSwitch[layoutGroupType]
+        if type(specTable) == "table" then
+            Cell.vars.layoutAutoSwitchBy = "spec"
+            Cell.vars.layoutAutoSwitch = specTable
+        else
+            Cell.vars.layoutAutoSwitchBy = "role"
+            -- 兜底给一份副本：Layouts.lua 会往 Cell.vars.layoutAutoSwitch 里写值，
+            -- 直接把 Cell.defaults 交出去会污染默认表。
+            Cell.vars.layoutAutoSwitch = type(roleTable) == "table" and roleTable
+                or F.Copy(Cell.defaults.layoutAutoSwitch or {})
+        end
+
+        --! 老的分专精表可能还没有新的人数额位键，取不到就按 default，绝不能让
+        --! layout 是 nil 再拿去 CellDB["layouts"][nil] / EnsureLayout(nil)。
+        local layout = Cell.vars.layoutAutoSwitch[layoutGroupType] or "default"
         Cell.vars.layoutGroupType = layoutGroupType
 
         if layout == "hide" then
             Cell.vars.isHidden = true
+            local defaultTable = F.EnsureLayout and F.EnsureLayout("default") or nil
             Cell.vars.currentLayout = "default"
-            Cell.vars.currentLayoutTable = CellDB["layouts"]["default"]
+            Cell.vars.currentLayoutTable = defaultTable or (CellDB["layouts"] and CellDB["layouts"]["default"])
         else
             Cell.vars.isHidden = false
+            --! 自动切换指向一个已经不存在的布局名（旧分支自带、后来被删掉的布局）时，
+            --! 以前这里就是 currentLayoutTable = nil，两个面板全空的起点。当场建出来。
+            local layoutTable = CellDB["layouts"] and CellDB["layouts"][layout]
+            if type(layoutTable) ~= "table" and F.EnsureLayout then
+                layoutTable, layout = F.EnsureLayout(layout)
+            end
             Cell.vars.currentLayout = layout
-            Cell.vars.currentLayoutTable = CellDB["layouts"][layout]
+            Cell.vars.currentLayoutTable = layoutTable
+                or (CellDB["layouts"] and CellDB["layouts"]["default"])
         end
 
-        F.IterateAllUnitButtons(function(b)
-            F.BD(b)._indicatorsReady = nil
-        end, true)
+        --! 只有这一档的布局真的换了才清 _indicatorsReady 让指示器重建。
+        --! 以前是无条件清：进组、退组各清一次，配合「同布局名跳过重铺」会把
+        --! 已经建好的按钮误判成没建，反而又走一遍全量重建。
+        local builtForThisLayout = Cell._activeLayouts
+            and Cell._activeLayouts[layoutGroupType] == layout
+        if lastLayoutByGroup[layoutGroupType] ~= layout and not builtForThisLayout then
+            F.IterateAllUnitButtons(function(b)
+                F.BD(b)._indicatorsReady = nil
+            end, true)
+        end
+        lastLayoutByGroup[layoutGroupType] = layout
 
-        Cell.Fire("UpdateLayout", layout)
+        --! 第三位 "switch" 告诉订阅者：这是组队/退组/切档，不是玩家在改布局。
+        --! 订阅者据此做幂等判断（同布局名直接返回），省掉整套重铺。
+        Cell.Fire("UpdateLayout", layout, nil, "switch")
         Cell.Fire("UpdateIndicators")
     end
 end
 
-local bgMaxPlayers = {
-    [2197] = 40, -- ç§‘å°”æ‹‰å…‹çš„å¤ä»‡
-}
-
 -- layout auto switch
 local instanceType
+
+--! 第二轮布局判定只看团队真实人数，不再看"在野外 / 在副本 / 在史诗 / 在战场"。
+--! 官方团本人数是 10 / 20 / 40，档位定为 1-13 / 14-15 / 16-25 / 26-40：
+--! 10 人档放宽到 13 人（14 人才切 15 档），20 人档放宽到 25 人（26 人才切 40 档），
+--! 给多组/掉线留余地；战歌 10 / 阿拉希 15 / 奥山 40 仍落在 10 / 15 / 40 档上；
+--! 副本、团本、战场里 GetNumGroupMembers() 读到的都是真实参战人数（战歌 8 人实测 n=8，
+--! 不是副本上限 10），所以同一套人数档位就能覆盖全部团队场景。
+--! 键名仍沿用 raid_16_25 / raid_26_40：CellDB["layoutAutoSwitch"] 按这三个键存玩家选的布局，
+--! 改名会让老存档的设定丢失，所以键名不动，只有显示文案与判定阈值改成 20 / 40。
+Cell.RAID_SIZE_GROUP_TYPES = {"raid_1_10", "raid_11_15", "raid_16_25", "raid_26_40"}
+--! 面板上显示的人数说法（"团队10人" 这类），只用于文案，不参与判定。
+Cell.RAID_SIZE_LABELS = {"10", "15", "20", "40"}
+
+local RAID_SIZE_GROUP_TYPES = Cell.RAID_SIZE_GROUP_TYPES
+
+local function GetRaidSizeGroupType(n)
+    if not n or n <= 13 then
+        return RAID_SIZE_GROUP_TYPES[1]
+    elseif n <= 15 then
+        return RAID_SIZE_GROUP_TYPES[2]
+    elseif n <= 25 then
+        return RAID_SIZE_GROUP_TYPES[3]
+    else
+        return RAID_SIZE_GROUP_TYPES[4]
+    end
+end
+Cell.GetRaidSizeGroupType = GetRaidSizeGroupType
+
 local function PreUpdateLayout()
     if not (Cell.vars.playerSpecID and Cell.vars.playerSpecRole) then return end
 
+    local groupN = GetNumGroupMembers() or 0
+    Cell.vars.raidSize = groupN
+    -- 老字段：只给旧 snippet / 其它模块读，不再参与布局判定。
     if instanceType == "pvp" then
-        local name, _, _, _, _, _, _, id = GetInstanceInfo()
-        if bgMaxPlayers[id] then
-            if bgMaxPlayers[id] <= 15 then
-                Cell.vars.inBattleground = 15
-                F.UpdateLayout("battleground15")
-            else
-                Cell.vars.inBattleground = 40
-                F.UpdateLayout("battleground40")
-            end
-        else
-            Cell.vars.inBattleground = 15
-            F.UpdateLayout("battleground15")
-        end
+        Cell.vars.inBattleground = groupN > 15 and 40 or 15
     elseif instanceType == "arena" then
-        Cell.vars.inBattleground = 5 -- treat as bg 5
-        F.UpdateLayout("arena")
+        Cell.vars.inBattleground = 5
     else
         Cell.vars.inBattleground = false
-        if Cell.vars.groupType == "solo" then
-            F.UpdateLayout("solo")
-        elseif Cell.vars.groupType == "party" then
-            F.UpdateLayout("party")
-        else -- raid
-            if Cell.vars.inMythic then
-                F.UpdateLayout("raid_mythic")
-            elseif Cell.vars.inInstance then
-                F.UpdateLayout("raid_instance")
-            else
-                F.UpdateLayout("raid_outdoor")
-            end
-        end
     end
+
+    if instanceType == "pvp" or instanceType == "arena" then
+        --! 战场/竞技场一定是团队：别被 groupType 那一秒的延迟带成单人/小队布局。
+        F.UpdateLayout(GetRaidSizeGroupType(groupN))
+    elseif Cell.vars.groupType == "solo" then
+        F.UpdateLayout("solo")
+    elseif Cell.vars.groupType == "party" then
+        F.UpdateLayout("party")
+    else -- raid
+        F.UpdateLayout(GetRaidSizeGroupType(groupN))
+    end
+end
+
+--! 团队人数变化时 groupType 仍然是 raid，不会触发 GroupTypeChanged，这里补一次判定。
+--! 只有档位真的变了才重算布局；战斗中切换依旧走 UpdateLayout 的延迟，脱战才生效。
+local function MaybeUpdateRaidSizeLayout()
+    if Cell.vars.groupType ~= "raid" and instanceType ~= "pvp" and instanceType ~= "arena" then
+        return false
+    end
+    local groupN = GetNumGroupMembers() or 0
+    if GetRaidSizeGroupType(groupN) ~= Cell.vars.layoutGroupType then
+        F.Debug("|cffffbb77RaidSizeChanged:|r", groupN, "->", GetRaidSizeGroupType(groupN))
+        PreUpdateLayout()
+        return true
+    end
+    return false
 end
 Cell.RegisterCallback("GroupTypeChanged", "Core_GroupTypeChanged", PreUpdateLayout)
 Cell.RegisterCallback("SpecChanged", "Core_SpecChanged", PreUpdateLayout)
@@ -589,6 +685,15 @@ function eventFrame:ADDON_LOADED(arg1)
                 ["default"] = F.Copy(Cell.defaults.layout)
             }
         end
+        -- A profile carried over from an older build ("CellForever", or the same directory name
+        -- overwritten by another branch) can be missing whole sections that this version's
+        -- migrations will never add: its `revise` reads as a high r-number, so every
+        -- `dbRevision < N` migration is skipped, while the data is still the old shape.
+        -- F.RepairProfile fills every missing default, repairs the auto-switch table and the
+        -- indicator slots. Runs before F.Revise() and before any layout is read. Guarded: it
+        -- touches data we know is damaged and must never take the rest of the init down.
+        local repaired, repairErr = pcall(F.RepairProfile)
+        if not repaired then F.Debug("|cffff7777RepairProfile failed:|r", repairErr) end
 
         -- layoutAutoSwitch -----------------------------------------------------------------------
         if type(CellDB["layoutAutoSwitch"]) ~= "table" then
@@ -715,16 +820,33 @@ function eventFrame:ADDON_LOADED(arg1)
 
         F.Revise()
         Cell.vars.actions = I.ConvertActions(CellDB["actions"])
-        F.CheckWhatsNew()
+        --! 老存档这一登录只弹「要不要按默认修复」，更新记录等修好之后（自动 reload 完）再看。
+        if not (F.IsLegacyProfilePending and F.IsLegacyProfilePending()) then
+            F.CheckWhatsNew()
+        end
         F.RunSnippets()
 
         -- validation -----------------------------------------------------------------------------
         -- validate layout
-        for _, roleOrClass in pairs(CellDB["layoutAutoSwitch"]) do
-            for _, t in pairs(roleOrClass) do
-                for groupType, layout in pairs(t) do
-                    if layout ~= "hide" and not CellDB["layouts"][layout] then
-                        t[groupType] = "default"
+        --! 这段以前是三层裸 pairs：老存档的 layoutAutoSwitch 里只要有一条不是表
+        --! （例如少一层、分组名直挂布局名），pairs 就会抛错，把 ADDON_LOADED 整个中断 ——
+        --! 后面的 Cell.loaded / AddonLoaded 全不执行，插件等于半初始化。
+        do
+            local autoSwitch = CellDB["layoutAutoSwitch"]
+            if type(autoSwitch) == "table" and type(CellDB["layouts"]) == "table" then
+                for _, roleOrClass in pairs(autoSwitch) do
+                    if type(roleOrClass) == "table" then
+                        for _, t in pairs(roleOrClass) do
+                            if type(t) == "table" then
+                                for groupType, layout in pairs(t) do
+                                    if layout ~= "hide"
+                                        and (type(layout) ~= "string" and type(layout) ~= "number"
+                                            or not CellDB["layouts"][layout]) then
+                                        t[groupType] = "default"
+                                    end
+                                end
+                            end
+                        end
                     end
                 end
             end
@@ -868,6 +990,9 @@ local function DoGroupRosterUpdate(skipFallbackUpdate)
         Cell.Fire("PermissionChanged")
         F.Debug("|cffbb00bbPermissionChanged")
     end
+
+    --! 团队人数变了（groupType 仍是 raid）时也要重算档位
+    MaybeUpdateRaidSizeLayout()
 
     if not skipFallbackUpdate then
         CellDB.fallbackGroupType = Cell.vars.groupType
@@ -1021,11 +1146,7 @@ function eventFrame:PLAYER_ENTERING_WORLD(isInitialLogin, isReloadingUi)
                 Cell.vars.inMythic = difficultyID == 16
                 CellDB.fallbackInMythic = Cell.vars.inMythic
 
-                if Cell.vars.inMythic and Cell.vars.layoutGroupType ~= "raid_mythic" then
-                    F.Debug("|cffff1111*** Switch to Mythic Raid layout|r")
-                    Cell.Fire("EnterInstance", iType)
-                    PreUpdateLayout()
-                end
+                --! 史诗难度不再单独占一个布局档位（按人数走），这里只记录 inMythic 给其它模块用
             end)
         else
             Cell.vars.inMythic = nil
@@ -1045,6 +1166,13 @@ function eventFrame:PLAYER_ENTERING_WORLD(isInitialLogin, isReloadingUi)
             collectgarbage("collect")
         end
     end
+
+    --! 老插件（URF / CellForever）存档：登录时先问一句要不要按默认重建。
+    --! 返回 true = 这次登录的提示已被接管（弹窗 2 秒后自己弹），顺手拦住下面的
+    --! F.FirstRun() 与 Healers 补法术提示 —— 顺序必须是先修存档、reload，再补法术。
+    --! ⛔ 必须放在 F.FirstRun() 之前：老分支存档里常残留 firstRun = true（vB0.2 档就有），
+    --! FirstRun 会抢先把"补法术"框弹出来，两秒后修复框再弹在同一位置，两个框叠死。
+    if F.PromptLegacyProfileReset and F.PromptLegacyProfileReset() then return end
 
     if CellDB["firstRun"] then
         F.FirstRun()
@@ -1082,7 +1210,10 @@ function eventFrame:PLAYER_ENTERING_WORLD(isInitialLogin, isReloadingUi)
     -- r277.9.9.5: after a version update, once per version, prompt existing users
     -- to add newly-added default spells to their Healers indicator.
     -- Fresh installs are skipped: FirstRun() above already offers the full list.
-    if Cell.version and CellDB["healersPromptVersion"] ~= Cell.version then
+    --! 老存档还没决定要不要修的时候不弹补法术：一次登录只该有一个框，
+    --! 叠在「要不要修复存档」上面玩家根本不知道点哪个。
+    if not (F.IsLegacyProfilePending and F.IsLegacyProfilePending())
+        and Cell.version and CellDB["healersPromptVersion"] ~= Cell.version then
         if CellDB["firstRun"] then
             CellDB["healersPromptVersion"] = Cell.version
         else
@@ -1238,16 +1369,6 @@ function eventFrame:PLAYER_LOGIN()
     Cell.vars.playerNameShort = GetUnitName("player")
     Cell.vars.playerNameFull = F.UnitFullName("player")
 
-    --! init bgMaxPlayers
-    if GetBattlegroundInfo then
-        for i = 1, GetNumBattlegroundTypes() do
-            local bgName, _, _, _, _, _, bgId, maxPlayers = GetBattlegroundInfo(i)
-            if bgId then
-                bgMaxPlayers[bgId] = maxPlayers
-            end
-        end
-    end
-
     Cell.vars.playerGUID = UnitGUID("player")
 
     -- update spec vars
@@ -1395,14 +1516,63 @@ function SlashCmdList.CELL(msg, editbox)
     elseif command == "healers" then
         F.FirstRun()
 
-    elseif command == "ws" or command == "weakenedsoul" then
-        -- manual counterpart of the per-version seeding: puts the "Weakened Soul" block back
-        -- into every layout that lost it, without waiting for an update to ship
-        local seeded, synced = F.SeedWeakenedSoul(true)
-        if seeded > 0 or synced > 0 then
-            F.Print(string.format(L["Weakened Soul indicator: seeded %d layout(s), synced %d."], seeded, synced))
+    elseif command == "ccmacro" or command == "ccm" then
+        -- 看点击施法真正写进按钮的宏（智能复活拼得对不对）
+        if F.ClickCastMacroDump then
+            F.ClickCastMacroDump()
+        end
+
+    elseif command == "diag" then
+        -- 指示器列表空白 / 标签叹号 的取证：把存档结构、可疑条目、最后一条报错全打出来
+        if F.DiagDump then
+            F.DiagDump()
+        end
+
+    elseif command == "repair" then
+        -- 全量修复：补缺失默认值 + 修指示器槽位 + 修自动切换布局（幂等，健康存档不动）
+        if F.RepairProfile then F.RepairProfile() end
+        local layoutTable, layoutName = F.EnsureLayout and F.EnsureLayout(Cell.vars.currentLayout)
+        if layoutTable then
+            Cell.vars.currentLayout = layoutName
+            Cell.vars.currentLayoutTable = layoutTable
+        end
+        F.ReloadIndicatorList()
+        Cell.Fire("UpdateIndicators", Cell.vars.currentLayout)
+
+    elseif command == "resetprofile" or command == "fixdb" then
+        --! 强制把 布局 / 指示器 / 外观 / 自动切换 写回默认值（点击施法与黑名单保留），
+        --! 重置前自动备份。给"加载期自愈也修不了"的死档一个出口。
+        --! 注意不能占用 `reset`（已有 /cell reset position|all|layouts）。
+        if not F.ResetProfile then
+            F.Print("|cffff6b6bCell|r ResetProfile unavailable.")
         else
-            F.Print(L["Every layout already has the Weakened Soul indicator."])
+            local ok, structural = F.ResetProfile()
+            if not ok then
+                F.Print("|cffff6b6bCell|r ResetProfile unavailable.")
+            else
+                local layoutTable, layoutName = F.EnsureLayout and F.EnsureLayout("default")
+                if layoutTable then
+                    Cell.vars.currentLayout = layoutName
+                    Cell.vars.currentLayoutTable = layoutTable
+                end
+                if F.ReloadIndicatorList then F.ReloadIndicatorList() end
+                Cell.Fire("UpdateIndicators", Cell.vars.currentLayout)
+                if type(structural) == "number" and structural > 0 then
+                    F.Print("|cffff6b6bCell|r " .. string.format(
+                        L["Settings were reset, but %d compatibility issue(s) remain. Type /cell diag for details."], structural))
+                else
+                    F.Print("|cffff6b6bCell|r " .. (L["Settings reset. Please type /reload to apply."]
+                        or "Settings reset. Please type /reload to apply."))
+                end
+            end
+        end
+    elseif command == "ws" or command == "weakenedsoul" then
+        -- 手动清一遍：删掉布局里所有自定义的"虚弱灵魂"块（内置指示器不受影响）
+        local _, removed = F.SeedWeakenedSoul(true)
+        if (removed or 0) > 0 then
+            F.Print(string.format(L["Removed %d custom Weakened Soul indicator(s). The built-in one is in the indicator list."], removed))
+        else
+            F.Print(L["No custom Weakened Soul indicator found."])
         end
         F.ReloadIndicatorList()
         Cell.Fire("UpdateIndicators", Cell.vars.currentLayout)
@@ -1476,22 +1646,22 @@ function SlashCmdList.CELL(msg, editbox)
 
     elseif command == "midnight" then
         if not Cell.isMidnight then
-            F.Print("Midnight tools are only available on Midnight builds.")
+            F.Print(L["Midnight tools are only available on Midnight builds."])
         elseif rest == "print" or rest == "status" then
             if F.PrintMidnightDiagnostics then
                 F.PrintMidnightDiagnostics()
             end
         elseif rest == "refresh" or rest == "versions" then
             if F.RequestVersionDiagnostics and F.RequestVersionDiagnostics() then
-                F.Print("Midnight sync diagnostics refresh requested.")
+                F.Print(L["Midnight sync diagnostics refresh requested."])
             else
-                F.Print("No group channel is available for Midnight sync diagnostics.")
+                F.Print(L["No group channel is available for Midnight sync diagnostics."])
             end
         elseif rest == "flush" then
             if F.FlushCommQueue and F.FlushCommQueue() then
-                F.Print("Midnight comm queue flushed.")
+                F.Print(L["Midnight comm queue flushed."])
             else
-                F.Print("Midnight comm queue is still blocked by restrictions.")
+                F.Print(L["Midnight comm queue is still blocked by restrictions."])
             end
         elseif rest == "cvars" or rest == "test" then
             if F.ShowMidnightTestCVars then
@@ -1503,25 +1673,25 @@ function SlashCmdList.CELL(msg, editbox)
 
     elseif command == "restrictions" then
         if not Cell.isMidnight then
-            F.Print("Restriction diagnostics are only available on Midnight builds.")
+            F.Print(L["Restriction diagnostics are only available on Midnight builds."])
         elseif F.PrintMidnightDiagnostics then
             F.PrintMidnightDiagnostics()
         end
 
     elseif command == "syncdiag" then
         if not Cell.isMidnight then
-            F.Print("Sync diagnostics are only available on Midnight builds.")
+            F.Print(L["Sync diagnostics are only available on Midnight builds."])
         elseif rest == "refresh" then
             if F.RequestVersionDiagnostics and F.RequestVersionDiagnostics() then
-                F.Print("Midnight sync diagnostics refresh requested.")
+                F.Print(L["Midnight sync diagnostics refresh requested."])
             else
-                F.Print("No group channel is available for Midnight sync diagnostics.")
+                F.Print(L["No group channel is available for Midnight sync diagnostics."])
             end
         elseif rest == "flush" then
             if F.FlushCommQueue and F.FlushCommQueue() then
-                F.Print("Midnight comm queue flushed.")
+                F.Print(L["Midnight comm queue flushed."])
             else
-                F.Print("Midnight comm queue is still blocked by restrictions.")
+                F.Print(L["Midnight comm queue is still blocked by restrictions."])
             end
         elseif rest == "print" then
             if F.PrintMidnightDiagnostics then
@@ -1529,6 +1699,11 @@ function SlashCmdList.CELL(msg, editbox)
             end
         elseif F.ShowMidnightTools then
             F.ShowMidnightTools()
+        end
+
+    elseif command == "errorlog" or command == "errors" then
+        if F.ShowErrorLog then
+            F.ShowErrorLog()
         end
 
     -- elseif command == "buff" then
@@ -1545,11 +1720,11 @@ function SlashCmdList.CELL(msg, editbox)
         local midnightHelp = ""
         if Cell.isMidnight then
             midnightHelp = "\n"..
-                "|cFFFFB5C5/cell midnight|r: open Midnight Tools.\n"..
-                "|cFFFFB5C5/cell midnight cvars|r: show Midnight restriction test CVars.\n"..
-                "|cFFFFB5C5/cell syncdiag refresh|r: request version and sync diagnostics.\n"..
-                "|cFFFFB5C5/cell syncdiag flush|r: flush the queued Midnight comm messages.\n"..
-                "|cFFFFB5C5/cell restrictions|r: print the current Midnight restriction state."
+                "|cFFFFB5C5/cell midnight|r: "..L["open Midnight Tools."].."\n"..
+                "|cFFFFB5C5/cell midnight cvars|r: "..L["show Midnight restriction test CVars."].."\n"..
+                "|cFFFFB5C5/cell syncdiag refresh|r: "..L["request version and sync diagnostics."].."\n"..
+                "|cFFFFB5C5/cell syncdiag flush|r: "..L["flush the queued Midnight comm messages."].."\n"..
+                "|cFFFFB5C5/cell restrictions|r: "..L["print the current Midnight restriction state."]..""
         end
 
         F.Print(L["Available slash commands"]..":\n"..

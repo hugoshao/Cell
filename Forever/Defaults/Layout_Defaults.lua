@@ -1,7 +1,7 @@
 local addonName, Cell = ...
 
 -- number of built-in indicators
-Cell.defaults.builtIns = 34
+Cell.defaults.builtIns = 35
 
 Cell.defaults.indicatorIndices = {
     ["nameText"] = 1,
@@ -38,6 +38,7 @@ Cell.defaults.indicatorIndices = {
     ["actions"] = 32,
     ["missingBuffs"] = 33,
     ["pingIcon"] = 34,
+    ["weakenedSoul"] = 35,
 }
 
 Cell.defaults.layout = {
@@ -616,17 +617,16 @@ Cell.defaults.layout = {
             ["frameLevel"] = 30,
             ["size"] = {18, 18},
         }, -- 34
-        Cell.iFuncs.GetDefaultWeakenedSoulIndicator(), -- 35, seeded disabled
+        Cell.iFuncs.GetDefaultWeakenedSoulIndicator(), -- 35: weakenedSoul (built-in, disabled by default)
     },
 }
 
 Cell.defaults.layoutAutoSwitch = {
     ["solo"] = "default",
     ["party"] = "default",
-    ["raid_outdoor"] = "default",
-    ["raid_instance"] = "default",
-    ["raid_mythic"] = "default",
-    ["arena"] = "default",
-    ["battleground15"] = "default",
-    ["battleground40"] = "default",
+    --! 第二轮只按团队真实人数分档（见 Forever/Core.lua 的 GetRaidSizeGroupType）
+    ["raid_1_10"] = "default",
+    ["raid_11_15"] = "default",
+    ["raid_16_25"] = "default",
+    ["raid_26_40"] = "default",
 }

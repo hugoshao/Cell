@@ -348,12 +348,15 @@ end
 local function RaidFrame_UpdateLayout(layout, which)
     -- visibility
     if Cell.isRetail then
-        if Cell.vars.groupType ~= "raid" or Cell.vars.isHidden then
-            UnregisterAttributeDriver(raidFrame, "state-visibility")
-            raidFrame:Hide()
+        --! 与 PartyFrame/SoloFrame 同理：可见性走引擎条件驱动，进出团队瞬间即时切换；
+        --! 内容战斗中早退、脱战由延迟补跑统一刷新，也不再按 groupType 跳过铺设。
+        if Cell.vars.isHidden then
+            RegisterAttributeDriver(raidFrame, "state-visibility", "hide")
             return
-        else
-            RegisterAttributeDriver(raidFrame, "state-visibility", "show")
+        end
+        RegisterAttributeDriver(raidFrame, "state-visibility", "[@raid1,exists] show;hide")
+        if InCombatLockdown() then
+            return
         end
     else
         -- Classic-only: the driver stays registered and reacts natively, so it's never stuck
@@ -587,7 +590,24 @@ local function RaidFrame_UpdateLayout(layout, which)
         end
     end
 end
-Cell.RegisterCallback("UpdateLayout", "RaidFrame_UpdateLayout", RaidFrame_UpdateLayout)
+--! 幂等缓存：团队框体已经按这个布局名铺过就直接跳过（reason 由 F.UpdateLayout 传 "switch"）。
+--! 缓存只在「脱战 + 正常返回」后写入：战斗中这里只会注册可见性驱动，内容没铺，
+--! 不能记成已铺，否则脱战补跑会被跳过，外观就停在上一个布局上了。
+local raidFrameAppliedLayout
+Cell.RegisterCallback("UpdateLayout", "RaidFrame_UpdateLayout", function(layout, which, reason)
+    local inCombat = InCombatLockdown()
+    if not which and not inCombat and reason == "switch" and Cell.loaded
+        and layout == raidFrameAppliedLayout then
+        return
+    end
+    local ok, err = pcall(RaidFrame_UpdateLayout, layout, which)
+    if not ok then
+        error(err, 0)
+    end
+    if not which and not inCombat and Cell.loaded then
+        raidFrameAppliedLayout = layout
+    end
+end)
 
 -- local function RaidFrame_UpdateVisibility(which)
 --     if not which or which == "raid" then

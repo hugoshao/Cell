@@ -297,24 +297,25 @@ end
 function I.GetDefaultWeakenedSoulIndicator()
     return {
         ["name"] = L["Weakened Soul"],
-        ["indicatorName"] = "indicator1",
-        ["type"] = "block",
+        ["indicatorName"] = "weakenedSoul",
+        ["type"] = "built-in",
         ["enabled"] = false,
+        -- 设置页法术选择器的标签要读这个：没有它会 index nil（"Buff List"）
+        ["auraType"] = "buff",
+        -- "me" = 只看我施放的减益（默认，也是战场里的强制档）；"any" = 任何玩家施放的
+        ["source"] = "me",
         ["position"] = {"BOTTOMRIGHT", "button", "BOTTOMRIGHT", 0, 3},
         ["frameLevel"] = 5,
-        ["size"] = {10, 10},
-        ["colors"] = {"duration", {1, 0, 0, 1}, {false, 0.5, {1, 1, 0, 1}}, {false, 3, {1, 0, 0, 1}}, {0, 0, 0, 1}},
+        ["size"] = {15, 15},
+        ["showDuration"] = false,
+        --! 动画改成和自定义指示器一样的下拉（none / vertical / clock）。
+        --! 老存档里可能还留着 showAnimation=true，读取时按 clock 处理。
+        ["animationStyle"] = "clock",
         ["font"] = {
             {"Cell " .. _G.DEFAULT, 11, "Outline", false, "TOPRIGHT", 2, 1, {1, 1, 1}},
-            {"Cell " .. _G.DEFAULT, 11, "Outline", false, "BOTTOMRIGHT", 2, -1, {1, 1, 1}},
+            -- 第二天是持续时间字体（设置里"持续时间字体"那一项）
+            {"Cell " .. _G.DEFAULT, 11, "Outline", false, "CENTER", 0, 0, {1, 1, 1}},
         },
-        ["showStack"] = false,
-        ["showDuration"] = false,
-        ["animationStyle"] = "clock",
-        ["auraType"] = "debuff",
-        ["auras"] = {6788},
-        ["castBy"] = "anyone",
-        ["glowOptions"] = {"None", {0.95, 0.95, 0.32, 1}},
     }
 end
 
@@ -329,79 +330,64 @@ end
 --     still carry our entry only (see WS_REV below); the user's position and on/off state
 --     are never touched.
 -- `force` = manual /cell ws path: re-seeds layouts the user deleted. Returns seeded/updated.
-function F.SeedWeakenedSoul(force)
-    local WS_REV = 2
+--! 每登录一次都跑（由 F.RepairLayouts 调用），幂等。
+--! 做两件事，都是"清理"，不新增任何东西：
+--!   1. 删掉布局里所有**自定义**的"虚弱灵魂"指示器。自定义版读的是 6788 这条减益，
+--!      而战斗中减益数据被藏 ⇒ 它脱战能画、进战斗必然消失，谁建的都没用。判据四条任一命中：
+--!      `_wsRev`（我们早前自动种的）/ indicatorName == "weakenedSoul" /
+--!      名字是"虚弱灵魂""Weakened Soul" / 法术列表里含 6788。
+--!   2. 清掉老版本留在自定义指示器上的 `playerCastDebuff`（"战斗中也显示"）。那个开关
+--!      依赖战斗日志，而本客户端把 COMBAT_LOG_EVENT_UNFILTERED 整个禁掉了，留着只会让
+--!      指示器在战斗里行为诡异。设置面板里的这个勾已经移除。
+function F.RemoveCustomWeakSoulIndicators()
+    local builtIns = Cell.defaults.builtIns or 0
+    local removed, cleared = 0, 0
 
-    local wsdb = CellDB["weakenedSoulSeed"]
-    if type(wsdb) ~= "table" then
-        wsdb = {}
-        CellDB["weakenedSoulSeed"] = wsdb
-    end
-    if type(wsdb["seeded"]) ~= "table" then wsdb["seeded"] = {} end
-    if type(wsdb["rev"]) ~= "number" then wsdb["rev"] = 1 end
-
-    -- 9.9.10 shape: a single global flag, no per-layout record. Everything that existed back
-    -- then had been seeded, so treat the layouts present now as already seeded once.
-    if CellDB["addedWeakenedSoulIndicator"] and not wsdb["legacyMigrated"] then
-        for layoutName in pairs(CellDB["layouts"]) do
-            wsdb["seeded"][layoutName] = true
+    local function IsWeakSoul(ind)
+        if ind["_wsRev"] then return true end
+        if ind["indicatorName"] == "weakenedSoul" then return true end
+        local name = ind["name"]
+        if type(name) == "string" then
+            local plain = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            plain = plain:gsub("^%s+", ""):gsub("%s+$", "")
+            if plain:lower() == "weakened soul" or plain == "虚弱灵魂" then return true end
         end
-        wsdb["legacyMigrated"] = true
-    end
-
-    local function TracksWS(ind)
-        if type(ind["auras"]) ~= "table" then return false end
-        for _, id in pairs(ind["auras"]) do
-            if id == 6788 then return true end
+        local auras = ind["auras"]
+        if type(auras) == "table" then
+            for _, entry in ipairs(auras) do
+                local id = type(entry) == "table" and tonumber(entry.id or entry.spellId) or tonumber(entry)
+                if id == 6788 then return true end
+            end
         end
         return false
     end
 
-    -- Our block is recognised by what it holds, not by its key: the key is a plain
-    -- "indicatorN" slot shared with user-created indicators, so matching on it would mistake
-    -- a user's own indicator for ours.
-    local function IsOurWSBlock(ind)
-        if ind["type"] ~= "block" or not TracksWS(ind) then return false end
-        return ind["name"] == L["Weakened Soul"] or ind["name"] == "灵魂虚弱"
-    end
-
-    local seeded, updated = 0, 0
-    for layoutName, layout in pairs(CellDB["layouts"]) do
-        local indicators = layout["indicators"]
-        if type(indicators) == "table" and #indicators > 0 then
-            local ours, userHas = nil, false
-            for _, ind in ipairs(indicators) do
-                if IsOurWSBlock(ind) then
-                    ours = ours or ind
-                elseif TracksWS(ind) then
-                    userHas = true
+    for _, layout in pairs(CellDB["layouts"] or {}) do
+        local list = layout["indicators"]
+        if type(list) == "table" then
+            for i = #list, 1, -1 do
+                local ind = list[i]
+                if type(ind) == "table" and i > builtIns then
+                    if IsWeakSoul(ind) then
+                        tremove(list, i)
+                        removed = removed + 1
+                    elseif ind["playerCastDebuff"] ~= nil then
+                        ind["playerCastDebuff"] = nil
+                        cleared = cleared + 1
+                    end
                 end
-            end
-
-            if ours then
-                wsdb["seeded"][layoutName] = true
-                -- rev 2 is only the zhCN name fix ("灵魂虚弱" -> "虚弱灵魂"), kept
-                -- idempotent so an old profile gets corrected without anything else moving
-                if (tonumber(ours["_wsRev"]) or 1) < WS_REV then
-                    ours["name"] = L["Weakened Soul"]
-                    ours["_wsRev"] = WS_REV
-                    updated = updated + 1
-                end
-            elseif userHas then
-                -- configured by the user himself: hands off, but never seed on top of it
-                wsdb["seeded"][layoutName] = true
-            elseif force or not wsdb["seeded"][layoutName] then
-                local t = I.GetDefaultWeakenedSoulIndicator()
-                t["_wsRev"] = WS_REV
-                tinsert(indicators, t)
-                wsdb["seeded"][layoutName] = true
-                seeded = seeded + 1
             end
         end
     end
+    return removed, cleared
+end
 
-    wsdb["rev"] = WS_REV
-    return seeded, updated
+function F.SeedWeakenedSoul(force)
+    local removed = F.RemoveCustomWeakSoulIndicators()
+    local wsdb = CellDB["weakenedSoulSeed"]
+    if type(wsdb) ~= "table" then wsdb = {}; CellDB["weakenedSoulSeed"] = wsdb end
+    if removed > 0 then wsdb["removedCustom"] = removed end
+    return 0, removed
 end
 
 -------------------------------------------------

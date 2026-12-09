@@ -14,6 +14,9 @@ local SUPPORTED_TYPES = {
     glow = true,
 }
 
+-- 试验开关：把容器挂到 indicatorFrame 而不是 UIParent（引擎排查期的遗留开关，保持 false）。
+local TEST_PARENT_MODE = false
+
 local HARD_EXCLUDE_SPELLS = {
     [225788] = true,
     [186404] = true,
@@ -21,6 +24,7 @@ local HARD_EXCLUDE_SPELLS = {
 
 local stateByButton = setmetatable({}, { __mode = "k" })
 local cachedConfigs
+local CLEU_Rebuild -- 前向声明：配置变动时重建「要追哪些法术」（实现在 SimpleMatch 之前）
 local featureReady
 local buildQueue = {}
 local buildQueued = setmetatable({}, { __mode = "k" })
@@ -102,6 +106,11 @@ local function IsSupportedCustomCfg(t)
             break
         end
     end
+    -- 「按玩家施放的减益」模式根本不看法术列表，空列表也要放行，否则勾了开关反而整个
+    -- 指示器消失（配置被当成不支持直接丢掉）。
+    if not hasSpell and t["playerCastDebuff"] == true and t.auraType == "debuff" then
+        return true
+    end
     return hasSpell
 end
 
@@ -116,6 +125,7 @@ local function RefreshCachedConfigs()
         end
     end
     cachedConfigs = list
+    if CLEU_Rebuild then CLEU_Rebuild() end
     return list
 end
 
@@ -200,7 +210,11 @@ end
 
 local function BuildFilter(castBy, auraType)
     local base = (auraType == "debuff") and "HARMFUL" or "HELPFUL"
-    if castBy == "anyone" or castBy == "others" then
+    -- 存档里没有 castBy 字段（老版本写的条目）就等于「任何人」——这也是 SimpleAuraHit
+    -- 的既有语义（只有明确写了 me/others 才过滤）。以前这里把 nil 当成「我」，过滤器变成
+    -- HARMFUL|PLAYER，引擎容器永远匹配不到别人给的减益（例如牧师给的虚弱灵魂），
+    -- 表现就是容器建好、group 也在、但一条都匹配不到、不画像素。
+    if castBy == nil or castBy == "anyone" or castBy == "others" then
         return base
     end
     return base .. "|PLAYER"
@@ -1160,6 +1174,7 @@ local function DestroyContainer(st)
     st.container = nil
     st.boundUnit = nil
     st.parkKey = nil
+    st.tunedKey = nil
 end
 
 local function AnchorContainer(container, unitButton, cfg)
@@ -1250,11 +1265,49 @@ local function AnchorContainer(container, unitButton, cfg)
 
     -- 容器现在挂在 UIParent 下，层级必须跟着单位框体算，否则会被框体压住。
     local okLvl, wantLvl = pcall(function()
-        return (unitButton:GetFrameLevel() or 0) + (cfg.frameLevel or 5)
+        local host = unitButton
+        if TEST_PARENT_MODE then
+            host = container:GetParent() or unitButton
+        end
+        return (host:GetFrameLevel() or 0) + (cfg.frameLevel or 5)
     end)
     if okLvl and type(wantLvl) == "number" then
         pcall(container.SetFrameLevel, container, wantLvl)
     end
+end
+
+--! 友方单位身上的减益在 12.x 里不允许按 spellId 挑选：暴雪的 AuraContainer 会静默丢弃
+--! includeSpellIDs（Blizzard_AuraContainerUtil.CanApplyIdentityCandidateFilters 只对
+--! NeverSecret 法术放行，而 6788 是 ContextuallySecret=2）。实测：同一容器去掉白名单就能
+--! 出像素，带白名单一条都匹配不到。所以引擎模式下只能退到布尔级候选，按存在与否显隐。
+--!
+--! ⭐ 精确度靠 filter 串里的 "PLAYER" token：
+--!   castBy="me"     → filter = "HARMFUL|PLAYER"，C 侧只放行**你自己施放**的减益。牧师对
+--!                     队友能施放的减益实际上只有虚弱灵魂，所以这就是「监控虚弱灵魂」。
+--!   castBy="anyone" → filter = "HARMFUL"，候选再给 isFromPlayerOrPlayerPet（= 任意玩家或
+--!                     其宠物施放），敌方玩家给的减益、圣骑士的自律都会亮 —— 不精确。
+local function CustomCandidates(cfg)
+    if cfg["playerCastDebuff"] == true and cfg.auraType == "debuff" then
+        -- 与实测通过的 S 组完全一致：这一层只给这一个布尔字段。加 excludeSpellIDs 会让
+        -- C 侧每个光环都去过一遍排除表（表里含暴雪黑名单，条目不少），raid 规模下纯浪费，
+        -- 而且 S 组的验证结果就建立在「只有这一个字段」上。
+        -- castBy="me" 时这一条与 filter 的 |PLAYER 取交集仍是「自己」，不会放宽。
+        return {
+            isFromPlayerOrPlayerPet = true,
+            --! 60 分钟硬闸门（22 版起，与 CombatAuraDisplay 同规则）：
+            --! maxDuration + 布尔共存已有实测背书（虚弱灵魂 wsCand 同构图）。
+            maxDuration = 3599,
+        }
+    end
+    local c = {
+        includeSpellIDs = BuildSpellMap(cfg.auras),
+        excludeSpellIDs = BuildExcludeSpellMap(),
+    }
+    --! 只闸减益（auraType == "debuff"）；自建增益指示器不受影响。
+    if cfg.auraType == "debuff" then
+        c.maxDuration = 3599
+    end
+    return c
 end
 
 local function CustomTuneOpts(cfg)
@@ -1264,10 +1317,7 @@ local function CustomTuneOpts(cfg)
     local maxCount = IsSingleSlot(cfg.type) and 1 or (cfg.num or 5)
     local opts = {
         maxFrameCount = maxCount,
-        candidateFilters = {
-            includeSpellIDs = BuildSpellMap(cfg.auras),
-            excludeSpellIDs = BuildExcludeSpellMap(),
-        },
+        candidateFilters = CustomCandidates(cfg),
         layout = {
             elementWidth = sizeW,
             elementHeight = sizeH,
@@ -1291,8 +1341,10 @@ local function ApplyCustomTuning(container, cfg)
 end
 
 local function CreateCustomContainer(unitButton, cfg, existing)
+    local engineMode = (cfg["playerCastDebuff"] == true and cfg.auraType == "debuff")
     local spellMap = BuildSpellMap(cfg.auras)
-    if SpellMapCount(spellMap) == 0 then
+    -- 引擎模式不看具体法术（候选过滤里没有 includeSpellIDs），空列表也应当能建。
+    if SpellMapCount(spellMap) == 0 and not engineMode then
         return nil, "empty spell list"
     end
 
@@ -1300,7 +1352,10 @@ local function CreateCustomContainer(unitButton, cfg, existing)
     --! AuraContainer 是 C 侧的新引擎，挂在单位框体这种会被 SecureGroupHeader 重排/隐藏的
     --! 子框下面时整组不渲染，且不报任何错。HealersAuraDisplay（同一客户端上确定工作）就是
     --! 用 UIParent 当父级 + 锚点指向框体的写法。锚定仍走 unitButton，位置一点不差。
-    local parent = UIParent
+    --! 【试验开关】TEST_PARENT_MODE 时改挂 indicatorFrame —— HealersAuraDisplay 和
+    --! CombatAuraDisplay（同一客户端上战斗内确定能画的模块）都是这么挂的，而这里长期挂
+    --! UIParent。先按它们的写法试一次，能出像素就说明问题在父级而不是引擎。
+    local parent = TEST_PARENT_MODE and ResolveContainerParent(unitButton, cfg) or UIParent
     local container = existing
     if container then
         pcall(function()
@@ -1317,7 +1372,14 @@ local function CreateCustomContainer(unitButton, cfg, existing)
     end
 
     local filter = BuildFilter(cfg.castBy, cfg.auraType)
-    local unit = ResolveUnit(unitButton) or "player"
+    --! 绝不能兜底成 "player"：Cell 登录时就把整批框体建好（party/raid/宠物/竞技场/目标…），
+    --! 这些按钮此刻还没绑单位，ResolveUnit 返回 nil。兜底 "player" 会让每个空框体都挂上一个
+    --! 「显示你自己 buff」的容器，而容器父级是 UIParent（不随框体隐藏）→ 一圈框体旁边全是
+    --! 同一组图标。没单位就不建，等框体绑上单位再说。
+    local unit = ResolveUnit(unitButton)
+    if not unit then
+        return nil, "unit not bound"
+    end
     local groupKey = cfg.indicatorName
     local groupOpts = CustomTuneOpts(cfg)
 
@@ -1381,8 +1443,20 @@ local function DriveContainer(unitButton, cfg, enable)
         return
     end
     local unit = ResolveUnit(unitButton)
-    ApplyCustomTuning(st.container, cfg)
-    AnchorContainer(st.container, unitButton, cfg)
+    --! 战斗内不要写几何/布局：容器一旦有 C 侧子帧，SetPoint/SetSize/SetAuraGroupLayout
+    --! 会触发 ADDON_ACTION_BLOCKED（Ellesmere 的实测注释）。位置和过滤器在脱战时就已经
+    --! 设好，战斗里只需要 SetUnit / UpdateAllAuras 让引擎自己刷新内容。
+    if not (InCombatLockdown and InCombatLockdown()) then
+        -- 只在配置签名变化时重设过滤/几何。以前每次同步都重设一遍：引擎模式下
+        -- 每次 UNIT_AURA 都要对所有框体重新 SetAuraGroupCandidateFilters +
+        -- SetAuraGroupLayout，等于让引擎把整组元素重建一遍，raid 规模下直接拖死。
+        local key = MakeParkKey(cfg)
+        if st.tunedKey ~= key then
+            ApplyCustomTuning(st.container, cfg)
+            AnchorContainer(st.container, unitButton, cfg)
+            st.tunedKey = key
+        end
+    end
     if enable then
         -- match the create/park lifecycle (Quiesce disables on park): re-enable here so a
         -- re-acquired parked container or one disabled at runtime comes back alive.
@@ -1413,7 +1487,13 @@ local function DriveContainer(unitButton, cfg, enable)
 end
 
 local function EnsureIndicatorContainer(unitButton, cfg, allowCreate)
-    if not ProbeSupported() then return false end
+    if not ProbeSupported() then return false, "引擎不可用(ProbeSupported=false)" end
+    --! 没有单位：静默跳过。不能走 createFailed（那会冷却 2 秒重试），否则整批预建的隐藏框体
+    --! 每 2 秒试建一次，空转 + 刷日志。
+    local bindUnit = ResolveUnit(unitButton)
+    if not bindUnit or not UnitExists(bindUnit) then
+        return false, "no unit"
+    end
     local map = stateByButton[unitButton]
     if not map then
         map = {}
@@ -1426,10 +1506,15 @@ local function EnsureIndicatorContainer(unitButton, cfg, allowCreate)
         map[name] = st
     end
 
-    if st.createFailed and st.failedVersion == INIT_VERSION then
-        return false
-    end
-    if st.createFailed and st.failedVersion ~= INIT_VERSION then
+    --! 创建失败不能「一次失败、终身后悔」：早期（布局还没 load 完 / 光环列表还是空的）
+    --! 失败一次就把 createFailed 钉死，后面每次同步都直接短路上返回 false，表现就是
+    --! 「开关是开的，但一个引擎容器都没有」，屏幕上只剩原生指示器在脱战闪一下。
+    --! 现在改成失败后冷却 2 秒再试，并把原因记在 st.failedErr 里供命令打印。
+    if st.createFailed then
+        local nowT = GetTime()
+        if st.failedVersion == INIT_VERSION and st.failedAt and (nowT - st.failedAt) < 2 then
+            return false, st.failedErr
+        end
         st.createFailed = nil
         st.failedVersion = nil
     end
@@ -1466,7 +1551,7 @@ local function EnsureIndicatorContainer(unitButton, cfg, allowCreate)
         return true
     end
     if not allowCreate then
-        return false
+        return false, "allowCreate=false"
     end
 
     local want = MakeParkKey(cfg)
@@ -1479,11 +1564,13 @@ local function EnsureIndicatorContainer(unitButton, cfg, allowCreate)
         end
         st.createFailed = true
         st.failedVersion = INIT_VERSION
+        st.failedAt = GetTime()
+        st.failedErr = tostring(err)
         if not Cell.vars._customAuraDisplayWarned then
             Cell.vars._customAuraDisplayWarned = true
             F.Print("|cFFFF7D7DCustom AuraContainer failed:|r " .. tostring(err))
         end
-        return false
+        return false, tostring(err)
     end
     st.container = container
     st.parkKey = want
@@ -1491,14 +1578,20 @@ local function EnsureIndicatorContainer(unitButton, cfg, allowCreate)
     st.initVersion = INIT_VERSION
     st.createFailed = nil
     st.failedVersion = nil
+    st.failedErr = nil
+    st.failedAt = nil
     st.lastBuildTime = GetTime()
     return true
 end
 
 local EnqueueBuild
 
--- 自绘模式开关：true = 不创建 AuraContainer，直接用普通 Frame 画（实现见文件后部）。
-local SIMPLE_MODE = true
+-- 渲染模式开关：false = 走引擎 AuraContainer（C 侧渲染，战斗里照样出像素）；
+-- true = 不创建容器，用普通 Frame 自绘（旧路线，战斗中读不到 aura 字段，增益不出图标）。
+--! 自绘是 9.9.11 基于「引擎容器不出像素」的误判做的，11-23 三路对照已证明容器能出像素、
+--! Healers 用真容器在战斗里也正常。现在改回引擎，自己加的增益指示器战斗中也能显示；
+--! 带具体法术 ID 的减益战斗中仍读不到（客户端限制），脱战正常。
+local SIMPLE_MODE = false
 local SimpleSyncButton -- 前向声明：建队列时就要调用，函数体在后面
 
 local function PumpBuildQueue()
@@ -1526,12 +1619,32 @@ local function PumpBuildQueue()
     end
 
     if #buildQueue > 0 and not buildTicker then
-        buildTicker = C_Timer.After(0, PumpBuildQueue)
+        --! 续跑必须带正数延迟。0 秒的定时器若在同一帧的定时器分发里被再次投递，
+        --! 队列就会在单帧内无限自我续命 —— 客户端直接卡死、一条报错都没有
+        --! （2026-11-25 的事故就是这个形状）。0.01 秒保证至少跨到下一帧。
+        buildTicker = C_Timer.After(0.01, PumpBuildQueue)
     end
 end
 
+local enqueueBudget, enqueueBudgetAt = 0, 0
+
 EnqueueBuild = function(unitButton)
     if not unitButton or buildQueued[unitButton] then return end
+    --! 失控保护（2026-11-25 卡死事故的兜底）：正常一轮名单刷新最多几十次排队。
+    --! 一旦有代码把「排队 → 同步 → 再排队」串起来，C_Timer.After(0) 会自我续命，
+    --! 表现就是客户端直接卡死、连报错都没有。这里按秒限流，超了就不再排。
+    local now = GetTime()
+    if now - enqueueBudgetAt > 1 then
+        enqueueBudgetAt, enqueueBudget = now, 0
+    end
+    enqueueBudget = enqueueBudget + 1
+    if enqueueBudget > 120 then
+        if not Cell.vars._auraEnqueueStormWarned then
+            Cell.vars._auraEnqueueStormWarned = true
+            F.Print("|cFFFF7D7DCustom AuraContainer:|r suppressed a queue storm")
+        end
+        return
+    end
     buildQueued[unitButton] = true
     buildQueue[#buildQueue + 1] = unitButton
     if not buildTicker then
@@ -1651,10 +1764,475 @@ local function SimpleAuraHit(aura, wanted, castBy)
     return id, aura
 end
 
+--! ===========================================================================
+--! 战斗日志追迹（CLEU）—— 战斗中唯一能拿到「精确法术身份」的途径
+--! 实测结论（P2–P7 全轮，玩家在游戏里逐条跑出来的）：
+--!   · C_UnitAuras.GetAuraDataByIndex 战斗内返回 0 条；
+--!   · UNIT_AURA 的 addedAuras / updatedAuraInstanceIDs 是 secret 表（pairs 直接报错）；
+--!   · C_UnitAuras.GetUnitAuraBySpellID 战斗内对任何法术都返回 nil（连 30 分钟的韧都是 nil）。
+--! 但战斗日志没有加密：Cell 自己的镜像 / 群体护盾指示器（RaidFrames/UnitButton.lua 的
+--! cleu 帧）就是在战斗里读 spellId 的。所以「这条减益是不是虚弱灵魂」只能从
+--! SPELL_AURA_APPLIED / SPELL_AURA_REMOVED 里拿 —— 而那里面是**真实 spellId**：
+--!   · 精确：敌方玩家给的减益、圣骑士的自律都是别的 id，一条都混不进来；
+--!   · 不限来源：别的牧师套的盾照样算，正是「全团所有来源」要的效果；
+--!   · 也不受职业限制：不需要 canApplyAura 那种只能按「我会不会这个法术」猜的粗筛。
+--! 记录按 destGUID 存（单位 token 会换，GUID 不会），查询时用 UnitGUID 反查。
+--! ===========================================================================
+local CLEU_BY_GUID = {}   -- [destGUID] = { [spellId] = { exp =, dur =, src = } }
+--! 名字索引是对 GUID 的兜底：施法成功事件只给「施法者」，目标要自己从施法者的
+--! target token 读，那条路上拿到的是名字不是 GUID（GUID 在战斗中也可能读不到）。
+local CLEU_BY_NAME = {}   -- [unitName] = 同上
+local CLEU_WATCH = {}     -- [spellId] = true：当前配置要追哪些法术
+--! 战斗日志不带时长。已知的写死（用来画扫秒，也用来兜「REMOVED 没收到」），未知给 90 秒。
+local CLEU_DURATION = { [6788] = 15, [17] = 15 }
+local CLEU_FALLBACK_EXP = 90
+--! 真言术：盾(17) 和虚弱灵魂(6788) 是一次施法的两半：目标身上没有虚弱灵魂才套得上盾，
+--! 所以「17 落到队友身上」等价于「虚弱灵魂出现」。有些客户端只记 17，这里补一条；
+--! 反过来「盾破了」不代表虚弱灵魂没了（它还要挂满 15 秒），所以只在应用方向补。
+local CLEU_ALIAS = { [17] = 6788 }
+--! 指示器没填法术列表时（这个开关本来就是为虚弱灵魂加的）按虚弱灵魂算。
+local CLEU_DEFAULT_TRACK = { [6788] = true, [17] = true }
+--! 诊断计数（/run Cell.funcs.WSReport()）。一张表能同时回答三个问题：
+--!   all   —— 战斗日志整体通不通（任何事件都算）
+--!   aura  —— 战斗日志里还有没有「光环上下」这一类事件
+--!   spells—— 这些光环事件里的法术 ID 榜（找得到 6788/17 就说明数据在，只是没被用上）
+--! 诊断计数（/run Cell.funcs.WSReport()）：施法事件、盾的次数、命中、UNIT_AURA 量。
+local CLEU_STAT = { hit = 0, hits = 0, twin = {}, startedAt = 0,
+    scEvents = 0, scShield = 0, scSecret = 0, scN = 0, scSamples = {},
+    auEvents = 0, auN = 0, auSamples = {} }
+local cleuFrame, cleuOn, cleuBuilding
+
+local function CLEU_IsMine(srcGUID)
+    if type(srcGUID) ~= "string" then return nil end
+    local me = UnitGUID("player")
+    if me and srcGUID == me then return true end
+    local pet = UnitGUID("pet")
+    if pet and srcGUID == pet then return true end
+    return false
+end
+
+local function CLEU_Lookup(unit, wanted, castBy)
+    if type(unit) ~= "string" or not UnitExists(unit) then return nil end
+    local rec
+    local guid = UnitGUID(unit)
+    if guid and F.IsValueNonSecret(guid) then rec = CLEU_BY_GUID[guid] end
+    if not rec then
+        -- GUID 读不到（战斗中可能加密）或没记到，退一步按名字查。
+        local name
+        pcall(function() name = UnitName(unit) end)
+        if name and F.IsValueNonSecret(name) then rec = CLEU_BY_NAME[name] end
+    end
+    if not rec then return nil end
+    local now = GetTime()
+    for spellId in pairs(wanted) do
+        local e = rec[spellId]
+        if e then
+            if e.exp <= now then
+                rec[spellId] = nil
+            else
+                local okShow = true
+                if castBy == "me" or castBy == "others" then
+                    local mine = CLEU_IsMine(e.src)
+                    if mine ~= nil then
+                        if castBy == "me" and not mine then okShow = false end
+                        if castBy == "others" and mine then okShow = false end
+                    end
+                end
+                if okShow then
+                    local okName, name = pcall(function()
+                        return C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellId) or nil
+                    end)
+                    return spellId, {
+                        spellId = spellId,
+                        icon = GetSpellTexture(spellId),
+                        name = okName and name or nil,
+                        expirationTime = e.exp,
+                        duration = e.dur,
+                        applications = 1,
+                    }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+--! ⛔⛔ 这个客户端砍掉的两条路，别再试：
+--!   · COMBAT_LOG_EVENT_UNFILTERED —— 注册直接失败（IsEventRegistered=false），连
+--!     CombatLogGetCurrentEventInfo 这个函数都不存在。上游自己写着
+--!     "COMBAT_LOG_EVENT_UNFILTERED is forbidden on Forever (Midnight restrictions)"
+--!     （Forever/Indicators/StatusIcon.lua:384），Actions.lua 把它整段注释掉。
+--!   · 光环字段（GetAuraDataByIndex / UNIT_AURA 的 payload）—— 战斗中加密，见 SimpleMatch。
+--! 实测能用的是这两个（上游 Actions.lua 也是这么绕的）：
+--!   UNIT_SPELLCAST_SUCCEEDED —— 对 party/raid 成员广播：(unit, castGUID, spellID)
+--!   UNIT_AURA                —— 事件照常发，只是 payload 加密
+--! 精确性来自法术 ID：牧师放盾(17) 成功那一刻，施法者的目标身上必定是虚弱灵魂(6788)。
+--! 别的法术 ID 对不上，天然不会混进来；也不限谁的盾、不限职业。
+--!
+--! ⚠⚠ OnEvent 的第一个参数是 frame 自己，事件名在第二位。之前写成 function(event, ...)
+--! 会把每个事件都当成 CLEU 去处理（进而调用已被移除的 CombatLogGetCurrentEventInfo），
+--! 玩家实测「主帧事件=17 取值出错=17 取错信息=attempt to call a nil value」就是这个 bug。
+local shieldCastAt = 0
+local pendingShield = nil   -- { at = } 盾已施放但还没定位到目标，等 UNIT_AURA 补
+--! 同一次施法会按多个 token 各派发一次（玩家实测一次盾收到 player / target / targettarget
+--! 三条，`盾17=3` 而实际只放了一个盾）。按 castGUID 去重，否则一次施法重画三遍，
+--! 而且不同 token 的 `xxx.."target"` 可能指向不同的人，会写错目标。
+local seenCast = {}
+
+--! 到期必须主动重画一次。绘制层扫秒走完只会把冷却环抹掉，**图标本身要等下一次同步才隐藏**，
+--! 而战斗中并没有稳定事件来触发它 —— 玩家实测「倒计时转完就挂成一个不消失的红块」。
+local function WS_Repaint(guid)
+    if guid and F.HandleUnitButton and SimpleSyncButton then
+        F.HandleUnitButton("guid", guid, SimpleSyncButton)
+    end
+end
+
+local function WS_Write(tgtGUID, tgtName, alias)
+    local dur = CLEU_DURATION[alias] or CLEU_FALLBACK_EXP
+    local entry = { exp = GetTime() + dur, dur = dur }
+    local wrote = false
+    if tgtGUID and F.IsValueNonSecret(tgtGUID) then
+        local rec = CLEU_BY_GUID[tgtGUID]
+        if not rec then rec = {}; CLEU_BY_GUID[tgtGUID] = rec end
+        rec[alias] = entry
+        wrote = true
+    end
+    if tgtName and F.IsValueNonSecret(tgtName) then
+        local rec = CLEU_BY_NAME[tgtName]
+        if not rec then rec = {}; CLEU_BY_NAME[tgtName] = rec end
+        rec[alias] = entry
+        wrote = true
+    end
+    if wrote and tgtGUID and F.IsValueNonSecret(tgtGUID) then
+        -- 到期后 0.05 秒再画：那时 CLEU_Lookup 会发现条目过期并删掉，进而隐藏图标。
+        C_Timer.After(dur + 0.05, function() WS_Repaint(tgtGUID) end)
+    end
+    return wrote, tgtGUID
+end
+
+--! ⭐⭐ 真言术：盾不止一个 ID —— 每个等级一个（17 / 592 / 600 / 3747 / 6065 / 6066 /
+--! 10898 / 10899 / 10900 / 10901 …），虚弱灵魂同理。只认 17 的话，满级牧师放的盾一律
+--! 抓不到。所以按**法术身份**认，不按 ID 认：同一法术的各个等级，名字和图标完全一样。
+--! 判定顺序：追踪表里直接有 → 名字相同 → 图标相同。认出来之后，身份统一折算成追踪表里
+--! 的那个 key，写入时再用 CLEU_ALIAS 换成虚弱灵魂，所以画图那一端永远只认 6788。
+local spellRefCache = {}   -- [id] = { name =, icon = }
+local twinCache = {}       -- [spellId] = 追踪表里的 key / false = 认不出
+
+local function SpellRef(id)
+    local r = spellRefCache[id]
+    if r then return r end
+    r = {}
+    pcall(function()
+        if C_Spell and C_Spell.GetSpellName then r.name = C_Spell.GetSpellName(id) end
+        r.icon = GetSpellTexture(id)
+    end)
+    spellRefCache[id] = r
+    return r
+end
+
+local function WS_IsTracked(spellId)
+    if CLEU_WATCH[spellId] then return spellId end
+    local cached = twinCache[spellId]
+    if cached ~= nil then return cached or nil end
+    local ref = SpellRef(spellId)
+    local hit
+    for id in pairs(CLEU_WATCH) do
+        local r = SpellRef(id)
+        if (ref.name and r.name and ref.name == r.name)
+            or (ref.icon and r.icon and ref.icon == r.icon) then
+            hit = id
+            break
+        end
+    end
+    twinCache[spellId] = hit or false
+    return hit
+end
+
+local function WS_OnCast(unit, castGUID, spellId)
+    CLEU_STAT.scEvents = CLEU_STAT.scEvents + 1
+    -- 去重（castGUID 读不到就跳过去重，宁可重复也不要漏）
+    if castGUID ~= nil and F.IsValueNonSecret(castGUID) then
+        local now = GetTime()
+        local prev = seenCast[castGUID]
+        if prev and now - prev < 5 then return end
+        seenCast[castGUID] = now
+        -- 顺手清掉旧键，别让表无限长大
+        if CLEU_STAT.scEvents % 20 == 0 then
+            for k, t in pairs(seenCast) do
+                if now - t > 5 then seenCast[k] = nil end
+            end
+        end
+    end
+    if not F.IsValueNonSecret(spellId) or spellId == nil then
+        CLEU_STAT.scSecret = CLEU_STAT.scSecret + 1
+        return
+    end
+
+    local tracked = WS_IsTracked(spellId)
+    local alias = tracked and (CLEU_ALIAS[tracked] or tracked)
+    local tgt, tgtOk, resolved = "?", true, false
+
+    if alias then
+        CLEU_STAT.hits = CLEU_STAT.hits + 1
+        if tracked ~= spellId then
+            -- 记下「哪个等级的盾被认成了哪个」，方便核对高等级盾有没有被抓住
+            local t = CLEU_STAT.twin[spellId]
+            if not t then t = { to = tracked, n = 0 }; CLEU_STAT.twin[spellId] = t end
+            t.n = t.n + 1
+        end
+        shieldCastAt = GetTime()
+        --! 盾是瞬发，施法成功后施法者的目标基本没变，直接读它最快最准。
+        --! `partyNtarget` / `raidNtarget` 都是合法 unit token。
+        local tok = tostring(unit) .. "target"
+        local tgtGUID, tgtName
+        local ok = pcall(function()
+            if UnitExists(tok) and UnitIsPlayer(tok) and UnitIsFriend("player", tok) then
+                tgtGUID, tgtName = UnitGUID(tok), UnitName(tok)
+            end
+            local n = UnitName(tok)
+            if n then tgt = n end
+        end)
+        if not ok then tgtOk = false end
+        if tgtGUID or tgtName then
+            local wrote, g = WS_Write(tgtGUID, tgtName, alias)
+            if wrote then
+                CLEU_STAT.hit = CLEU_STAT.hit + 1
+                resolved = true
+                if F.HandleUnitButton and SimpleSyncButton and g then
+                    F.HandleUnitButton("guid", g, SimpleSyncButton)
+                end
+            end
+        end
+        --! 目标读不出来（切成怪、或名字加密）就挂起，等 0.4 秒内的 UNIT_AURA 定人。
+        if not resolved then pendingShield = { at = shieldCastAt, alias = alias } end
+    end
+
+    local n = CLEU_STAT.scN + 1
+    CLEU_STAT.scN = n
+    CLEU_STAT.scSamples[(n % 8) + 1] = string.format("%s→%d%s→%s%s", tostring(unit), spellId,
+        (alias and tracked ~= spellId) and ("=" .. tostring(tracked)) or "",
+        tgtOk and tostring(tgt) or "读不到", resolved and "✓" or (alias and "…" or ""))
+end
+
+--! UNIT_AURA 的 payload 加密，但**事件本身照发**，第一个参数（哪个单位）可读。
+--! 盾应用的一瞬间，目标身上必然触发一次 UNIT_AURA —— 这是定位「谁中了盾」的第二个证据，
+--! 比读施法者 target 更硬（不依赖目标有没有被切走）。
+local function WS_OnAura(unitToken)
+    CLEU_STAT.auEvents = CLEU_STAT.auEvents + 1
+    local n = CLEU_STAT.auN + 1
+    CLEU_STAT.auN = n
+    local mark = ""
+    if GetTime() - shieldCastAt <= 0.4 then
+        mark = "*"
+        if pendingShield and type(unitToken) == "string" then
+            local ok, guid, name = pcall(function()
+                if UnitExists(unitToken) and UnitIsPlayer(unitToken)
+                    and UnitIsFriend("player", unitToken) then
+                    return UnitGUID(unitToken), UnitName(unitToken)
+                end
+            end)
+            if ok and (guid or name) then
+                local wrote, g = WS_Write(guid, name, pendingShield.alias or 6788)
+                if wrote then
+                    CLEU_STAT.hit = CLEU_STAT.hit + 1
+                    pendingShield = nil
+                    if F.HandleUnitButton and SimpleSyncButton and g then
+                        F.HandleUnitButton("guid", g, SimpleSyncButton)
+                    end
+                end
+            end
+        end
+    end
+    CLEU_STAT.auSamples[(n % 8) + 1] = tostring(unitToken) .. mark
+end
+
+--! 脱战兜底：战斗中所有定时器万一被吞，出战斗一定补一次重画并把过期条目清干净，
+--! 免得残留一个「秒数已经没了但图标还在」的块。
+local function WS_RepaintAll()
+    local now = GetTime()
+    for guid in pairs(CLEU_BY_GUID) do WS_Repaint(guid) end
+    for name, rec in pairs(CLEU_BY_NAME) do
+        for id, e in pairs(rec) do
+            if e.exp <= now then rec[id] = nil end
+        end
+        if next(rec) == nil then CLEU_BY_NAME[name] = nil end
+    end
+end
+
+local function CLEU_OnEvent(self, event, ...)
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then return WS_OnCast(...) end
+    if event == "UNIT_AURA" then return WS_OnAura(...) end
+    if event == "PLAYER_REGEN_ENABLED" then return WS_RepaintAll() end
+end
+
+CLEU_Rebuild = function()
+    --! 引擎模式下不走自绘追迹：这套事件只服务自绘帧，注册了也只会白跑回调
+    if not SIMPLE_MODE then return end
+    if cleuBuilding then return end
+    cleuBuilding = true
+    local list = cachedConfigs
+    if not list then
+        --! 布局还没就绪时**不能**让 RefreshCachedConfigs 把空表缓存下来，否则之后
+        --! 所有 `cachedConfigs or RefreshCachedConfigs()` 都拿到那个空表。等第一次同步。
+        local layout = Cell.vars.currentLayoutTable
+        if not (layout and layout.indicators) then
+            cleuBuilding = false
+            return
+        end
+        list = RefreshCachedConfigs()
+    end
+    local watch = {}
+    for i = 1, #list do
+        local cfg = list[i]
+        if cfg["playerCastDebuff"] == true and cfg.auraType == "debuff" then
+            local spellMap = BuildSpellMap(cfg.auras)
+            if next(spellMap) then
+                for id in pairs(spellMap) do watch[id] = true end
+            else
+                for id in pairs(CLEU_DEFAULT_TRACK) do watch[id] = true end
+            end
+        end
+    end
+    -- 追 6788 就顺手追 17：alias 的来源要先被看见。
+    if watch[6788] then watch[17] = true end
+    CLEU_WATCH = watch
+    twinCache = {}
+
+    local want = next(watch) ~= nil
+    if not cleuFrame then
+        cleuFrame = CreateFrame("Frame")
+        cleuFrame:SetScript("OnEvent", CLEU_OnEvent)
+    end
+    local EVENTS = { "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA", "PLAYER_REGEN_ENABLED" }
+    if want and not cleuOn then
+        for i = 1, #EVENTS do
+            pcall(cleuFrame.RegisterEvent, cleuFrame, EVENTS[i])
+        end
+        cleuOn = true
+    elseif not want and cleuOn then
+        for i = 1, #EVENTS do
+            pcall(cleuFrame.UnregisterEvent, cleuFrame, EVENTS[i])
+        end
+        cleuOn = false
+    end
+    cleuBuilding = false
+end
+CLEU_Rebuild()
+
+--! 出问题时看一眼：/run Cell.funcs.WSReport()
+function Cell.funcs.WSReport()
+    local watchN = 0
+    for _ in pairs(CLEU_WATCH) do watchN = watchN + 1 end
+    local units = 0
+    for _ in pairs(CLEU_BY_GUID) do units = units + 1 end
+    for _ in pairs(CLEU_BY_NAME) do units = units + 1 end
+    local combat = false
+    pcall(function() combat = (InCombatLockdown() and true or false) end)
+    local elapsed = 0
+    if CLEU_STAT.startedAt > 0 then elapsed = GetTime() - CLEU_STAT.startedAt end
+
+    -- 注册真伪：cleuOn 只是我们记的开关，注册有没有成功要问帧本身。
+    local regCast, regAura = "?", "?"
+    pcall(function() regCast = tostring(cleuFrame:IsEventRegistered("UNIT_SPELLCAST_SUCCEEDED")) end)
+    pcall(function() regAura = tostring(cleuFrame:IsEventRegistered("UNIT_AURA")) end)
+    F.Print(string.format("[WS] 开关=%s 战斗=%s 采样=%.1f秒 关注法术=%d",
+        tostring(cleuOn == true), tostring(combat), elapsed, watchN))
+    F.Print(string.format("[WS] 注册 施法=%s 光环=%s｜施法事件=%d 认作追踪法术=%d 法术号读不到=%d",
+        regCast, regAura, CLEU_STAT.scEvents, CLEU_STAT.hits, CLEU_STAT.scSecret))
+    -- 非直连 ID（别的等级的盾）被认成哪个追踪法术：这一行空着说明没遇到高等级法术。
+    local twin = {}
+    for id, t in pairs(CLEU_STAT.twin) do
+        twin[#twin + 1] = string.format("%d=%d×%d", id, t.to, t.n)
+    end
+    if #twin > 0 then
+        F.Print("[WS] 别名认出：" .. table.concat(twin, " "))
+    end
+    F.Print(string.format("[WS] 命中=%d 在册单位=%d", CLEU_STAT.hit, units))
+
+    local sc = {}
+    for i = 1, 8 do
+        if CLEU_STAT.scSamples[i] then sc[#sc + 1] = CLEU_STAT.scSamples[i] end
+    end
+    F.Print("[WS] 施法样本：" .. (#sc > 0 and table.concat(sc, " ") or "（空）"))
+
+    F.Print(string.format("[WS] UNIT_AURA 事件=%d（* = 盾施法后 0.4 秒内）", CLEU_STAT.auEvents))
+    local au = {}
+    for i = 1, 8 do
+        if CLEU_STAT.auSamples[i] then au[#au + 1] = CLEU_STAT.auSamples[i] end
+    end
+    F.Print("[WS] aura单位：" .. (#au > 0 and table.concat(au, " ") or "（空）"))
+
+    local now = GetTime()
+    for guid, rec in pairs(CLEU_BY_GUID) do
+        local parts = {}
+        for id, e in pairs(rec) do
+            parts[#parts + 1] = string.format("%d(%.1fs)", id, e.exp - now)
+        end
+        F.Print(string.format("[WS] 在册 %s → %s", tostring((Cell.vars.guids or {})[guid] or guid),
+            table.concat(parts, " ")))
+    end
+    for name, rec in pairs(CLEU_BY_NAME) do
+        local parts = {}
+        for id, e in pairs(rec) do
+            parts[#parts + 1] = string.format("%d(%.1fs)", id, e.exp - now)
+        end
+        F.Print(string.format("[WS] 在册(名) %s → %s", tostring(name), table.concat(parts, " ")))
+    end
+end
+
+--! 测之前先清一下，这一轮的数字才干净：/run Cell.funcs.WSReset()
+function Cell.funcs.WSReset()
+    CLEU_STAT.hit, CLEU_STAT.hits = 0, 0
+    CLEU_STAT.twin = {}
+    CLEU_STAT.scEvents, CLEU_STAT.scShield, CLEU_STAT.scSecret = 0, 0, 0
+    CLEU_STAT.scN, CLEU_STAT.scSamples = 0, {}
+    CLEU_STAT.auEvents, CLEU_STAT.auN, CLEU_STAT.auSamples = 0, 0, {}
+    CLEU_STAT.startedAt = GetTime()
+    pendingShield = nil
+    F.Print("[WS] 诊断计数已清零（开始计时）")
+end
+
+--! 不想翻设置面板时也可以直接开：
+--!   /run Cell.funcs.SetCombatTrack("indicator2", true)
+function Cell.funcs.SetCombatTrack(indicatorName, on)
+    if type(indicatorName) ~= "string" then return end
+    local n = 0
+    local layout = Cell.vars.currentLayoutTable
+    if layout and layout.indicators then
+        for _, t in ipairs(layout.indicators) do
+            if t.indicatorName == indicatorName then
+                t["playerCastDebuff"] = on and true or nil
+                n = n + 1
+            end
+        end
+    end
+    cachedConfigs = nil
+    if I.RefreshCustomIndicatorFrames then I.RefreshCustomIndicatorFrames(indicatorName, true) end
+    local led = "关"
+    if on then led = "开" end
+    F.Print(string.format("[WS] %s 的「战斗中也显示」= %s（改了 %d 处）", indicatorName, led, n))
+end
+
 local function SimpleMatch(unitButton, cfg)
     local bd = F.BD(unitButton)
     local wanted = BuildSpellMap(cfg.auras)
     local isDebuff = (cfg.auraType == "debuff")
+    local unit = ResolveUnit(unitButton)
+
+    --! 勾了「战斗中也显示」且此刻光环被整体加密（战斗中）：缓存是进战斗那一刻的快照、
+    --! 战斗里根本不会更新，拿它画就会出现「盾早破了块还挂着」。这时**只认战斗日志**。
+    if isDebuff and cfg["playerCastDebuff"] == true then
+        if not next(wanted) then wanted = { [6788] = true } end
+        local locked = false
+        pcall(function()
+            if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+                locked = (C_Secrets.ShouldAurasBeSecret() == true)
+            end
+        end)
+        if locked then
+            return CLEU_Lookup(unit, wanted, cfg.castBy)
+        end
+    end
 
     local cache = isDebuff and bd._debuffs_cache or bd._buffs_cache
     if type(cache) == "table" then
@@ -1665,7 +2243,6 @@ local function SimpleMatch(unitButton, cfg)
     end
 
     -- 换单位的第一帧缓存可能还没建好，直接问一次客户端兜底。
-    local unit = ResolveUnit(unitButton)
     if type(unit) == "string" and C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         local filter = isDebuff and "HARMFUL" or "HELPFUL"
         for i = 1, 40 do
@@ -1675,12 +2252,59 @@ local function SimpleMatch(unitButton, cfg)
             if id then return id, hit end
         end
     end
+
+    --! 曾经在这里试过 C_UnitAuras.GetUnitAuraBySpellID（WA 在 12.1 的绕过），实测本客户端
+    --! 战斗内对任何法术都返回 nil（连 30 分钟的真言术：韧都是 nil），已删。战斗内只走上面的
+    --! CLEU 追迹 —— 那条路的 spellId 是日志里的真实 id，比任何过滤条件都准。
     return nil
 end
 
 -- 只负责「喂数据」：把匹配到的光环内容（图标 / 剩余时间 / 层数 / 文字）送进
 -- 引擎 init 建好的那些元素里。视觉样式一概不碰。
+local SimpleHideIndicator -- 前向声明：引擎模式分支要先把自绘帧收掉
+
+-- 某个指示器不再走引擎时，必须把容器收回池子：容器一旦 SetUnit 就会被引擎自己
+-- 持续刷新，光把自绘帧藏起来，屏幕上那块像素还在（取消勾选也不消失）。
+local function ReleaseEngineContainer(unitButton, indicatorName)
+    local map = stateByButton[unitButton]
+    local st = map and map[indicatorName]
+    if not (st and st.container) then return end
+    if InCombatLockdown and InCombatLockdown() then
+        pcall(function()
+            st.container:Hide()
+            if st.container.SetEnabled then st.container:SetEnabled(false) end
+        end)
+        st.boundUnit = nil
+        return
+    end
+    DestroyContainer(st)
+end
+
+--! 「战斗中也显示」勾过的指示器，原生那块要收起（它只能靠光环缓存，战斗里缓存停更，
+--! 留着会多画一块假的/卡住不消失）。记一笔，取消勾选时再放回去。
+local legacyHidden = setmetatable({}, { __mode = "k" })
+
 local function SimpleUpdate(unitButton, cfg)
+    --! 战斗路线 = 战斗日志追迹（见下面 CLEU_* 那段），**不再**用 AuraContainer 的候选过滤：
+    --! 引擎只能按「是不是玩家施放」这类粗条件筛（自律、敌方玩家的减益全都能过），
+    --! 精确到具体法术它做不到 —— 玩家要的恰恰是精确。
+    local combatTrack = (cfg["playerCastDebuff"] == true and cfg.auraType == "debuff")
+    local lh = legacyHidden[unitButton]
+    local iname = cfg.indicatorName
+    if combatTrack then
+        HideLegacy(unitButton, iname)
+        if iname then
+            lh = lh or {}
+            legacyHidden[unitButton] = lh
+            lh[iname] = true
+        end
+    else
+        ReleaseEngineContainer(unitButton, iname)
+        if iname and lh and lh[iname] then
+            lh[iname] = nil
+            ShowLegacy(unitButton, iname)
+        end
+    end
     local f = SimpleEnsure(unitButton, cfg)
     local t = cfg.type
     local id, aura = SimpleMatch(unitButton, cfg)
@@ -1734,7 +2358,7 @@ end
 
 -- 取消勾选后必须立刻消失：同步只遍历「当前启用」的配置，以前没有任何代码去碰那些
 -- 已经从配置里消失的帧，所以红块要等 /reload 才没。
-local function SimpleHideIndicator(unitButton, indicatorName)
+SimpleHideIndicator = function(unitButton, indicatorName)
     local map = simpleByButton[unitButton]
     if not map then return end
     -- 帧按「名字 + 配置签名」存（同一个指示器换类型会留下新旧两个 key），
@@ -1776,31 +2400,74 @@ simpleDriver:RegisterEvent("UNIT_AURA")
 simpleDriver:RegisterEvent("GROUP_ROSTER_UPDATE")
 simpleDriver:RegisterEvent("PLAYER_ENTERING_WORLD")
 simpleDriver:RegisterEvent("PLAYER_REGEN_ENABLED")
+
+--! 40 人团里 UNIT_AURA 每秒几十上百次。以前每个事件都会 IterateAllUnitButtons 走一遍
+--! 全部框体，还各自建一个 C_Timer.After(0) 闭包 —— 一个自定义指示器都没有的时候也在跑，
+--! 是纯粹的浪费（反馈里 40 人副本 Cell 12% CPU 的一部分就在这里）。
+--! 现在两层收敛：
+--!   1. 没有自定义指示器配置时，事件进来直接返回，什么都不做；
+--!   2. 同一帧内的多次事件合并成一次 apply，且只处理被点名的那几个单位。
+local applyQueued = false
+local pendingUnits = {}
+local pendingAll = false
+
+local function ApplyQueued()
+    applyQueued = false
+    local units, all = pendingUnits, pendingAll
+    pendingUnits, pendingAll = {}, false
+    if not SIMPLE_MODE then return end
+    if all or next(units) == nil then
+        F.IterateAllUnitButtons(function(b)
+            if F.BD(b)._indicatorsReady then SimpleSyncButton(b) end
+        end, true)
+        return
+    end
+    F.IterateAllUnitButtons(function(b)
+        if F.BD(b)._indicatorsReady and units[ResolveUnit(b)] then SimpleSyncButton(b) end
+    end, true)
+end
+
+local function QueueApply(unit)
+    if type(unit) == "string" then
+        pendingUnits[unit] = true
+    else
+        pendingAll = true
+    end
+    if applyQueued then return end
+    applyQueued = true
+    -- Cell 的框体缓存也在 UNIT_AURA 里刷新，延后一帧保证读到的是新数据。
+    C_Timer.After(0, ApplyQueued)
+end
+
 simpleDriver:SetScript("OnEvent", function(_, event, unit)
     if not SIMPLE_MODE then return end
-    if not (cachedConfigs and #cachedConfigs > 0) then
-        cachedConfigs = nil
-        RefreshCachedConfigs()
+    if not cachedConfigs then RefreshCachedConfigs() end
+    --! 没有自定义指示器时这条热路径不该有任何开销（配置变化会由
+    --! I.RefreshCustomIndicatorFrames / RefreshAllCustomAuraDisplays 置空缓存）。
+    if not cachedConfigs or #cachedConfigs == 0 then return end
+    if event == "UNIT_AURA" then
+        if type(unit) == "string" then QueueApply(unit) end
+    else
+        QueueApply(nil)
     end
-    local function apply()
-        if event == "UNIT_AURA" and type(unit) == "string" then
-            F.IterateAllUnitButtons(function(b)
-                if F.BD(b)._indicatorsReady and ResolveUnit(b) == unit then SimpleSyncButton(b) end
-            end, true)
-        else
-            F.IterateAllUnitButtons(function(b)
-                if F.BD(b)._indicatorsReady then SimpleSyncButton(b) end
-            end, true)
-        end
-    end
-    -- Cell 的框体缓存也在 UNIT_AURA 里刷新，延后一帧保证读到的是新数据。
-    C_Timer.After(0, apply)
 end)
 
 local function SyncButton(unitButton, allowCreate)
     if not unitButton or not F.BD(unitButton)._indicatorsReady then return end
     if SIMPLE_MODE then
         SimpleSyncButton(unitButton)
+        return
+    end
+    --! 没有单位（Cell 预建的隐藏框体 / 队友刚离队）：不建、不排队，已建的容器收回池子，
+    --! 否则那块像素会留在原位继续显示旧内容。
+    local bindUnit = ResolveUnit(unitButton)
+    if not bindUnit or not UnitExists(bindUnit) then
+        local staleMap = stateByButton[unitButton]
+        if staleMap then
+            for name, st in pairs(staleMap) do
+                if st.container then ReleaseEngineContainer(unitButton, name) end
+            end
+        end
         return
     end
     -- Cache-aware like PumpBuildQueue above -- this runs once per button on
@@ -1890,7 +2557,8 @@ function I.RefreshCustomIndicatorFrames(indicatorName, enabled)
         return
     end
 
-    local list = enabled and RefreshCachedConfigs() or nil
+    --! 总是重建：取消勾选时也要把 CLEU 追迹集里这个指示器的法术摘掉（否则白占一个监听）。
+    local list = RefreshCachedConfigs()
     F.IterateAllUnitButtons(function(b)
         if not F.BD(b)._indicatorsReady then return end
         if not enabled then
@@ -1901,7 +2569,9 @@ function I.RefreshCustomIndicatorFrames(indicatorName, enabled)
             local cfg = list[i]
             if cfg.indicatorName == indicatorName then
                 SimpleUpdate(b, cfg)
-                HideLegacy(b, indicatorName)
+                --! 战斗追迹的指示器由 SimpleUpdate 自己收原生那块（它还要能放回来）；
+                --! 其它指示器沿用老规矩：勾上就用自绘，别让原生再画一遍。
+                if cfg["playerCastDebuff"] ~= true then HideLegacy(b, indicatorName) end
                 break
             end
         end
@@ -2047,7 +2717,13 @@ if SUPPORTED then
         end
     end)
 
-    Cell.RegisterCallback("UpdateLayout", "CustomAuraDisplay_UpdateLayout", function()
+    --! 同布局名的切档不重扫（理由同 CombatAuraDisplay）：布局没变，刷新结果不变。
+    local customAuraAppliedLayout
+    Cell.RegisterCallback("UpdateLayout", "CustomAuraDisplay_UpdateLayout", function(layout, which, reason)
+        if not which and reason == "switch" and customAuraAppliedLayout == layout then
+            return
+        end
+        if not which then customAuraAppliedLayout = layout end
         C_Timer.After(0, I.RefreshAllCustomAuraDisplays)
     end)
 

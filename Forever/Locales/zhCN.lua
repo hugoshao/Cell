@@ -3,10 +3,19 @@
 local L = select( 2, ...).L
 
 L["New version found (%s). Please visit %s to get the latest version."] = "发现新版本 (%s)。 请访问 %s 下载最新版本。"
+L["Your saved layout data was damaged (from an older version) and has been repaired automatically. %d problem(s) fixed."] = "你的布局数据来自旧版本，已损坏，插件已自动修复（共 %d 处）。"
+L["Indicator list could not be built; the saved data has been reset to defaults."] = "指示器列表画不出来（存档数据已不可用），已按默认重建。"
+L["Layout '%s' was damaged beyond repair and has been rebuilt with default indicators."] = "布局「%s」的数据已损坏到无法修复，已按默认指示器重建。旧数据留在存档的 brokenLayouts 里备查。"
 L["ABOUT"] = "Cell 团队框架的灵感来主要来自 CompactRaid 与 Grid2，同时也稍微参考了 Aptechka 和 VuhDo。\nCell 不轻量，也并非全能，其目标是提供相比以往更好的用户体验。"
 L["RESET"] = "从过旧的版本更新，需要重置Cell"
 L["RESET_CHARACTER"] = "从过旧的版本更新，需要重置Cell的角色配置"
 L["RESET_INCLUDES"] = "这仅包括点击施法与布局自动切换"
+L["Your save comes from the old CellForever / URF Forever add-on, so the settings pages may look empty."] = "你的存档来自老插件 CellForever / URF Forever，设置页很可能是空的。"
+L["Repair it now? Cell backs up the current save first, rebuilds layouts and indicators with defaults, keeps your custom indicators (such as Healers), and reloads the UI automatically afterwards."] = "现在修复吗？Cell 会先备份当前存档，再按默认重建布局与指示器，你自建的指示器（如 Healers）会保留，完成后自动重载界面。"
+L["Choose No to keep the current save untouched."] = "选「否」则保持当前存档不动。"
+L["The save could not be repaired automatically. Type /cell diag for details."] = "存档自动修复失败，输入 /cell diag 查看详情。"
+L["Save repaired. Reloading the UI..."] = "存档已修复，正在重载界面……"
+L["Current save kept. You can repair it later with Reset in Options > About."] = "已保留当前存档。以后可以在「关于」里点「重置」重新修复。"
 L["RESET_YES_NO"] = "|cff22ff22是|r - 重置Cell\n|cffff2222否|r - 我自己搞定"
 
 -------------------------------------------------
@@ -216,7 +225,7 @@ L["Always Targeting"] = "总是选中目标"
 L["Only available for Spells"] = "仅对法术有效"
 L["Left Spell"] = "左键法术"
 L["Any Spells"] = "所有法术"
-L["Smart Resurrection"] = "不智能复活"
+L["Smart Resurrection"] = "智能复活"
 L["Normal + Combat Res"] = "通常 + 战复"
 L["Replace click-castings of Spell type with resurrection spells on dead units"] = "对于挂掉的家伙，将法术类型的点击施法替换为复活法术"
 L["Current Profile"] = "当前配置"
@@ -288,6 +297,7 @@ L["Friendly NPC Frame"] = "友方 NPC 框体"
 
 -- layout auto switch
 L["Layout Auto Switch"] = "布局自动切换"
+L["Raid %s"] = "团队%s人"
 L["Role"] = "职责"
 L["Spec"] = "专精"
 L["No Spec"] = "无专精"
@@ -457,7 +467,7 @@ L["Private Auras"] = "个人光环" -- 私有光环？
 L["Targeted Spells"] = "被法术选中"
 L["Target Counter"] = "目标计数"
 L["Crowd Controls"] = "群体控制"
-L["Actions"] = "动作"
+L["Actions"] = "操作"
 L["Consumables"] = "消耗品"
 L["Health Thresholds"] = "血量阈值"
 L["Missing Buffs"] = "缺失增益"
@@ -565,6 +575,7 @@ L["To show shield value, |cffff2727Glyph of Power Word: Shield|r is required"] =
 L["Cast By"] = "来源"
 L["Me"] = "我"
 L["Anyone"] = "任何人"
+L["AnyPlayer"] = "任何玩家"
 L["Others"] = "其他人"
 L["smooth"] = "平滑"
 L["Color By"] = "着色"
@@ -580,6 +591,8 @@ L["showBackground"] = "显示背景"
 L["dispellableByMe"] = "只显示我能驱散的减益"
 L["nonPlayerAuras"] = "只显示非玩家光环"
 L["castByMe"] = "只显示我施放的增益"
+L["playerCastDebuff"] = "战斗中也显示"
+L["playerCastDebuffTip"] = "战斗中客户端不再把光环数据交给插件，所以改用战斗日志追迹：勾上后按本指示器法术列表里的 ID 精确判断（列表留空按虚弱灵魂 6788 算），全团任何来源、任何牧师都算；不是这条法术的减益（敌方玩家给的、圣骑士的自律）不会亮。超出战斗日志距离的目标仍可能漏。"
 L["buffByMe"] = "只显示我能施放的增益"
 L["trackByName"] = "匹配法术名称"
 L["showDuration"] = "显示持续时间文本"
@@ -740,6 +753,10 @@ L["Glows"] = "发光"
 L["Type"] = "类型"
 L["Glow"] = "发光"
 L["Weakened Soul"] = "虚弱灵魂"
+L["Source"] = "来源"
+L["weakenedSoulWarning"] = "无限服在战斗和副本里读不到减益的具体 ID，只能按条件过滤：来源 + 最长 16 秒。「我」只算你自己施放的；「任何玩家」算所有玩家（含他们的宠物）施放的，副本怪和首领套上去的减益会被排除。战场上敌方玩家也算玩家、区分不了敌我，所以无论这里选什么，都强制按「我」过滤。"
+L["Removed %d custom Weakened Soul indicator(s). The built-in one is in the indicator list."] = "已删除 %d 个自定义的虚弱灵魂指示器。内置版在指示器列表里。"
+L["No custom Weakened Soul indicator found."] = "没有找到自定义的虚弱灵魂指示器。"
 L["Weakened Soul indicator: seeded %d layout(s), synced %d."] = "虚弱灵魂指示器：已补 %d 条布局，同步 %d 条。"
 L["Every layout already has the Weakened Soul indicator."] = "所有布局都已有虚弱灵魂指示器，无需补。"
 L["Glow Options"] = "发光选项"
@@ -840,6 +857,7 @@ L["You can't do that while in combat."] = "你不可以在战斗中这么做。"
 L["About"] = "关于"
 L["Author"] = "作者"
 L["Special Thanks"] = "特别感谢"
+L["Infinity Realm Fixes"] = "无限服修复"
 L["Supporters"] = "感谢小伙伴们"
 L["Translators"] = "翻译"
 L["Slash Commands"] = "斜杠命令"
@@ -876,9 +894,8 @@ L["Click to view recent changelogs"] = "点击查看近期更新记录"
 L["Click to view older changelogs"] = "点击查看远古更新记录"
 L["raidStyleSwitchChatMsg"] = "传统队伍框体会导致已知的暴雪错误（taint）。Cell 已自动切换为团队样式的队伍框体以避免此问题。需要重新加载界面才能使更改生效。"
 L["raidStyleSwitchPopupText"] = "传统队伍框体会导致已知的暴雪错误。\n\nCell 已自动切换为团队样式的队伍框体以避免此问题。\n\n需要重新加载界面才能使更改生效。\n "
-L["raidStyleSwitchFailedMsg"] = "无法自动将暴雪队伍框体切换为团队样式（%s）。为避免 Lua 错误：Esc > 编辑模式 > 队伍框体 > 启用团队样式，然后输入 /reload。"
 L["bossDebuffsTabNotice"] = "自定义团队减益列表在正式服 (12.1+) 上不再起作用\n\n暴雪隐藏了小队和团队框体上许多战斗光环的法术ID，因此插件无法再依据你自己的启用/禁用列表进行可靠的过滤。\n\n变更内容：\n• 旧的“团队减益”指示器现已更名为“Highlight Debuffs”。\n• 它会显示符合下方勾选的过滤类别的有害光环（由暴雪提供的标记，例如 isBossAura）。\n• 其余的减益效果仍显示在普通的减益指示器中。\n\n此标签页中的法术列表、勾选框和排序对正式服框体已不再有任何效果。经典旧世和熊猫人之谜不受影响。"
-L["nonPlayerAurasTip"] = "隐藏诸如力竭、饱腹、宽恕和时间扭曲之类的嗜血后遗症，以及邪甲术。团队遭遇减益效果仍然可见。"
+L["nonPlayerAurasTip"] = "隐藏诸如力竭、饱腹、自律和时间扭曲之类的嗜血后遗症，以及邪甲术。团队遭遇减益效果仍然可见。"
 L["debuffTooltipMouseoverTip"] = "将鼠标悬停在此处的图标上，会阻挡你自己在该位置的 @mouseover 宏/技能。不勾选此项可完全避免这个问题。"
 L["keepInHealersTip"] = "启用后，该增益效果也会在治疗者指示器中保持可见。|禁用后，它只会在此处显示，并从治疗者指示器中移除。"
 L["glowDisabledApiWarning"] = "很遗憾，由于API的变化，目前无法实现发光效果。我暂时禁用了此指示器，直到找到解决方案为止。"
@@ -925,50 +942,118 @@ L["CHANGELOGS"] = [[
 ]]
 
 L["OLDER_CHANGELOGS"] = [[
+<h1>r277.9.9.25-forever (2026-12-08)</h1>
+<p>* 修复：队友进出队伍或掉线时会大量刷出 “tainted by 'Cell'” 报错、严重时游戏提示禁用插件的问题，重载界面一次生效。</p>
+<p>* 修复：编辑模式里可以直接看到并选中暴雪自带的小队框体与团队框体，不用再禁用插件。</p>
+<br/>
+
+<h1>r277.9.9.24-forever (2026-12-07)</h1>
+<p>* 修复：开启「隐藏暴雪小队」后，队友进出队伍、掉线时，暴雪框体相关代码会不断刷出 “secret number value, while execution tainted by 'Cell'” 的报错。现在只对暴雪原生小队框体做透明度隐藏，不再改动它的缩放、事件与脚本，报错消失。</p>
+<p>* 修复：打开编辑模式时，暴雪原生小队框体会重新显示，可以正常点击它去改设置了。</p>
+<p>* 优化：登录后、组队时创建框体和指示器的过程改为按帧预算分摊，单帧不再一次建完，界面不再明显一顿。</p>
+<br/>
+
+<h1>r277.9.9.23-forever (2026-12-04)</h1>
+<p>* 优化：组队、退组时的界面卡顿（布局与光环不再重复重铺、光环刷新分摊到多帧、同配置的光环字体与时长颜色只设一次，小队档指示器改为登录后预建）。</p>
+<br/>
+
+<h1>r277.9.9.22-forever (2026-12-02)</h1>
+<p>* 新增：所有减益指示器一律不显示时长 60 分钟及以上的长时减益（增益类、HoT 不受影响）。</p>
+<p>* 调整：暴雪公布的副本人数为 10、20、40 人，所以布局自动切换的团队 25 人档改为 20 人档。</p>
+<br/>
+
+<h1>r277.9.9.21-forever (2026-11-30)</h1>
+<p>* 修正：战斗中队伍人员变化（进组/退组/解散/转团队）时框体不再消失，即时切换。</p>
+<br/>
+
+<h1>r277.9.9.20-forever (2026-11-29)</h1>
+<p>* 修正：自定义指示器在还没绑定单位的框体上也建了容器，导致每个框体旁边都显示同一组图标。</p>
+<p>* 新增：增加一套接收器，让减伤指示器不在战斗中也能显示减伤图标。</p>
+<p>* 新增：圣骑士减伤列表加入「圣殿骑士壁垒」。</p>
+<br/>
+
+<h1>r277.9.9.19-forever (2026-11-29)</h1>
+<p>* 修正：增益检查把牧师的坚韧祷言、德鲁伊的野性赐福（团体版）也认作耐力和属性加成，不再误报缺人。</p>
+<br/>
+
+<h1>r277.9.9.18-forever (2026-11-29)</h1>
+<p>* 修改：自定义指示器改回引擎渲染，自己添加的增益指示器战斗中也能显示（带倒计时）。</p>
+<p>* 说明：带具体法术 ID 的减益战斗中仍然不显示（客户端限制），脱战正常。</p>
+<br/>
+
+<h1>r277.9.9.17-forever (2026-11-28)</h1>
+<p>* 修改：修正点击施法里「智能复活」的选项名称（此前误写成「不智能复活」）。</p>
+<p>* 修正：战斗中有人进组或退队时框体全部消失、只剩拖动锚点（脱战才恢复）的问题。</p>
+<p>* 修改：虚弱灵魂改成纯引擎过滤（来源 + 最长 16 秒）：来源选「我」只算自己的，选「任何玩家」只算玩家（含宠物）施放的、副本怪的不算；战场上强制只看自己。</p>
+<br/>
+
+    <h1>r277.9.9.16-forever (2026-11-26)</h1>
+    <p>* 新增：普通减益可以勾选「不显示长时减益」，屏蔽持续时间 60 分钟及以上的减益（如充分休息、不给糖就捣蛋）。</p>
+    <br/>
+
+    <h1>r277.9.9.15-forever (2026-11-26)</h1>
+    <p>* 布局自动切换：团队按真实人数分档（10 / 15 / 25 / 40 人），战场和不满编副本都按实际人数选布局。</p>
+    <p>* 修复：老插件（URF / CellForever）的存档，登录时会提示修复，自动备份后重建布局与指示器并重载，自己加的法术不会丢。</p>
+    <p>* 修复：高亮减益同时勾选多个过滤类别时，同一个减益不再显示两个图标。</p>
+    <br/>
+
+    <h1>r277.9.9.14-forever (2026-11-26)</h1>
+    <p>* 新增：内置指示器「虚弱灵魂」，用「真言术：盾」的增益配合引擎过滤推算，可在战斗中显示，默认关闭。</p>
+    <p>* 修复：点击施法「智能复活」的宏拼接错误，导致对死亡队友使用治疗技能时不复活。</p>
+    <p>* 修复：从旧版（含 CellForever）存档升级后指示器列表空白、「指示器」「关于」两个红色叹号消不掉；「关于 > 重置」可一键强制清掉。</p>
+    <p>* 新增：「关于」界面的「重置」按钮，强制把布局、指示器、外观与自动切换写回默认值（重置前自动备份，点击施法、黑名单与自己创建的指示器——含治疗图标 Healers——都保留）。</p>
+    <p>* 新增：/cell repair 补全默认值并重画列表，/cell diag 打印存档结构，反馈时直接贴出来即可。</p>
+    <br/>
+
+    <h1>r277.9.9.13-forever (2026-11-24)</h1>
+    <p>* 修复：从旧版本升级后指示器列表空白，登录时自动修复损坏的布局存档。</p>
+    <br/>
+
     <h1>r277.9.9.12-forever (2026-11-23)</h1>
-    <p>* 改进：自定义指示器勾选、取消可以立即生效。</p>
+    <p>* 改进：自定义指示器勾选、取消后立即生效。</p>
     <br/>
+
     <h1>r277.9.9.11-forever (2026-11-23)</h1>
-    <p>* 修复：自定义指示器不显示的问题。</p>
-    <p>* 新增：/cell ws 补更新指示器。</p>
+    <p>* 修复：自定义指示器不显示。</p>
+    <p>* 新增：/cell ws 命令，用于补更新指示器。</p>
     <br/>
+
     <h1>r277.9.9.10-forever (2026-11-22)</h1>
-    <p>* 新增：内置「灵魂虚弱」色块指示器（真言术：盾的伴随减益），默认关闭，可在 指示器 列表里直接启用，无需手动创建。</p>
-    <p>* 已自行配置过灵魂虚弱的用户不会重复添加。</p>
+    <p>* 新增：内置「虚弱灵魂」色块指示器，默认关闭，可在指示器列表里直接启用，不用手动创建；已自行配置过的人不会重复添加。</p>
     <br/>
+
     <h1>r277.9.9.9-forever (2026-11-22)</h1>
-    <p>* 修复：更新后「补新法术」提示弹窗出现在异常位置（看不到弹窗）的问题。如果错过提示，可用 /cell healers 手动触发。如果弹窗因故未能显示，会在下次登录时自动重试。</p>
+    <p>* 修复：更新后「补新法术」提示弹窗位置异常、看不到弹窗。错过提示可用 /cell healers 手动触发。</p>
     <br/>
 
     <h1>r277.9.9.8-forever (2026-11-22)</h1>
-    <p>* 修复：战场中「插件已被禁用」弹窗仍会出现的问题（9.9.7 已止住报错，这次让被拒绝的调用不再发生）。</p>
-    <p>* 修正「愈合祷言」的治疗图标法术 ID（之前用的是施法 ID，不是实际挂在目标身上的 buff ID），已装用户的错误 ID 会自动替换。</p>
-    <p>* 治疗图标新增法术：圣光守望（圣骑士）、神圣之盾、神圣护盾、野性成长（1-3级）、生命绽放、激流（1-3级）、大地之盾，更新后会提示补进。</p>
+    <p>* 修复：战场中仍会出现「插件已被禁用」弹窗。</p>
+    <p>* 修正：「愈合祷言」治疗图标的法术 ID（原来用的是施法 ID，不是实际挂在目标身上的增益 ID），已装用户的错误 ID 会自动替换。</p>
+    <p>* 新增：治疗图标法术 圣光守望（圣骑士）、神圣之盾、神圣护盾、野性成长（1-3 级）、生命绽放、激流（1-3 级）、大地之盾，更新后会提示补进。</p>
     <br/>
 
     <h1>r277.9.9.7-forever (2026-11-22)</h1>
-    <p>* 修复：战场中插件反复报错（秘密光环无法读取）的问题。</p>
+    <p>* 修复：战场中插件反复报错（秘密光环无法读取）。</p>
     <br/>
 
     <h1>r277.9.9.6-forever (2026-11-22)</h1>
-    <p>* 修复：从旧版升级后，打开「指示器设置」页面显示空白的问题。</p>
-    <p>* 现在会自动补齐缺失的配置项；你已有的设置不会被改动。</p>
+    <p>* 修复：从旧版本升级后，打开「指示器设置」页面显示空白。</p>
+    <p>* 改进：自动补齐缺失的配置项，你已有的设置不会被改动。</p>
     <br/>
 
     <h1>r277.9.9.5-forever (2026-11-22)</h1>
-    <p>* 「愈合祷言」加入治疗图标（Healers）的默认法术列表。</p>
-    <p>* 新装用户的团队框体现在默认显示玩家名字。</p>
-    <p>* 插件更新后，会提示是否把新加入的默认法术补进你现有的治疗图标。</p>
+    <p>* 新增：「愈合祷言」加入治疗图标（Healers）的默认法术列表。</p>
+    <p>* 改进：新装用户的团队框体默认显示玩家名字。</p>
+    <p>* 新增：插件更新后提示是否把新加入的默认法术补进现有治疗图标。</p>
     <br/>
 
     <h1>r277.9.9.4-forever (2026-11-22)</h1>
-    <p>* 修复「点击施法」里“为每个专精使用独立配置”显示“无专精”，现在九个职业都能正确识别各自的三个专精。</p>
-    <p>* 修复切换专精时的 Lua 报错。</p>
-    <p>* 点击施法的预设技能改为按角色已学会的技能显示，任何职业都不会再缺技能。</p>
-    <p>* 预设技能不再列出只能对自己使用的技能和纯攻击技能。</p>
-    <p>+ 旧 URF 插件的点击施法按键会自动导入，不用重新配置一遍。</p>
-    <p>* 翻译中文界面下“副本减益”页的说明文字。</p>
-    <p>* 翻译光环黑名单小部件的表头与提示。</p>
+    <p>* 修复：点击施法里「为每个专精使用独立配置」显示「无专精」，现在九个职业都能正确识别三个专精。</p>
+    <p>* 修复：切换专精时的 Lua 报错。</p>
+    <p>* 改进：点击施法的预设技能改为按角色已学会的技能显示，任何职业都不会缺技能。</p>
+    <p>* 改进：预设技能不再列出只能对自己使用的技能和纯攻击技能。</p>
+    <p>* 新增：旧 URF 插件的点击施法按键会自动导入，不用重配一遍。</p>
+    <p>* 新增：翻译中文界面下「副本减益」页的说明文字，以及光环黑名单小部件的表头与提示。</p>
     <br/>
 
     <h1>r274-release (2026-01-22 19:07 GMT+8)</h1>
@@ -1774,7 +1859,7 @@ L["OLDER_CHANGELOGS"] = [[
     <br/>
 
     <h1>r164-release (Apr 24, 2023, 05:55 GMT+8)</h1>
-    <p>+ 在点击施法下添加了“不智能复活”的选项。</p>
+    <p>+ 在点击施法下添加了“智能复活”的选项。</p>
     <p>* 修复菜单按钮的层级。</p>
     <p>* 更新繁中。</p>
     <br/>
@@ -2810,5 +2895,92 @@ L["Ping Icon"] = "标记图标"
 L["Targeted Spell Bars"] = "敌方施法条"
 L["No notifications yet"] = "暂无通知"
 L["Imports, backups, and other important addon actions will show up here."] = "导入、备份以及其他重要的插件操作都会显示在这里。"
-L["Open About > Compatibility to review old or unsupported settings."] = "打开「关于 > 兼容性」查看过旧或不受支持的设置。"
+L["Type /cell diag for details, or use Reset in Options > About to restore defaults."] = "点「关于」里的「重置」可恢复默认设置并清掉这些警告；详情输入 /cell diag。"
 L["Some indicator layouts still reference unsupported data, invalid spell IDs, or missing built-ins."] = "部分指示器布局仍在引用不受支持的数据、无效的法术 ID 或缺失的内置指示器。"
+L["Reset all settings to default?"] = "确定要把所有设置恢复为默认值吗？"
+L["Layouts, indicator positions, appearance and auto switch will be restored to defaults. Click-casting, blacklists and backups are kept. A backup is created automatically first."] = "布局、指示器位置、外观与自动切换会恢复为默认值；点击施法、黑名单和备份会保留。重置前会自动备份一份。"
+L["Auto backup before settings reset"] = "重置设置前的自动备份"
+L["Settings have been reset to defaults."] = "设置已恢复为默认值。"
+L["Settings reset. Please type /reload to apply."] = "设置已重置，请输入 /reload 生效。"
+L["The indicator tab failed to build. Type /cell reset to restore default settings."] = "指示器页签构建失败。输入 /cell reset 恢复默认设置。"
+L["Settings have been reset to defaults and the compatibility check is clean."] = "设置已恢复为默认值，兼容性检查已清零（指示器与「关于」标签的叹号会消失）。"
+L["Settings were reset, but %d compatibility issue(s) remain. Type /cell diag for details."] = "设置已重置，但仍有 %d 项兼容性问题，输入 /cell diag 查看详情。"
+
+-- 至暗之夜工具（Midnight Tools，12.x 保密值与通讯限制的诊断面板）
+L["Midnight Tools"] = "至暗之夜工具"
+L["Restrictions"] = "限制状态"
+L["Queued Sync"] = "同步队列"
+L["Group Sync Diagnostics"] = "队伍同步诊断"
+L["on"] = "生效中"
+L["off"] = "正常"
+L["never"] = "从未"
+L["%s ago"] = "%s前"
+L["none"] = "无"
+L["ok"] = "正常"
+L["newer"] = "较新"
+L["older"] = "较旧"
+L["waiting"] = "等待中"
+L["ready"] = "就绪"
+L["Aura restrictions: "] = "光环限制："
+L["Cooldown restrictions: "] = "冷却限制："
+L["Comm restrictions: "] = "通讯限制："
+L["Secret context: "] = "保密上下文："
+L["Group channel: "] = "队伍频道："
+L["Pending messages: "] = "待发消息："
+L["Pending messages: %d"] = "待发消息：%d"
+L["Flush state: "] = "发送状态："
+L["Last queued: "] = "最后入队："
+L["Last flush: "] = "最后发送："
+L["Prefixes: "] = "队列内容："
+L["Prefixes:"] = "队列内容："
+L["queue is empty"] = "队列为空"
+L["Your version: "] = "你的版本："
+L["Last request: "] = "上次请求："
+L["Last broadcast: "] = "上次广播："
+L["Responders: "] = "已响应："
+L["Missing data: "] = "缺失数据："
+L["No sync data received yet. Click Refresh Versions to query the group."] = "还没收到同步数据。点「刷新版本」向队伍查询。"
+L["Newer than you: "] = "比你新的："
+L["Older than you: "] = "比你旧的："
+L["Refresh Versions"] = "刷新版本"
+L["Flush Queue"] = "发送队列"
+L["Print Status"] = "打印状态"
+L["Test CVars"] = "测试 CVar"
+L["Show queue indicator"] = "显示队列角标"
+L["Show a small queue badge near the Cell menu while sync messages are delayed."] = "同步消息被延迟时，在 Cell 菜单旁显示一个小角标。"
+L["Midnight restriction test CVars:"] = "至暗之夜限制测试 CVar："
+L["Reset again with the same command using 0 instead of 1."] = "把命令里的 1 改成 0 再执行一次即可复原。"
+L["Midnight comm queue flushed."] = "同步队列已发送。"
+L["Midnight comm queue is still blocked by restrictions."] = "通讯仍被限制，这次发送不了。"
+L["Midnight Sync Queue"] = "同步队列"
+L["Left-Click: open Midnight Tools"] = "左键：打开至暗之夜工具"
+L["Right-Click: flush queue"] = "右键：发送队列"
+L["Midnight restrictions: aura=%s, cooldown=%s, comm=%s, secret=%s, channel=%s."] = "至暗之夜限制：光环=%s，冷却=%s，通讯=%s，保密=%s，频道=%s。"
+L["Midnight queue: %d pending, last queued %s, last flush %s."] = "同步队列：%d 条待发，最后入队 %s，最后发送 %s。"
+L["Queued prefixes: "] = "队列内容："
+L["Midnight versions: %d/%d responders, last request %s, last broadcast %s."] = "版本诊断：%d/%d 已响应，上次请求 %s，上次广播 %s。"
+L["Missing version data: "] = "缺少版本数据："
+L["Midnight sync diagnostics refresh requested."] = "已向队伍请求版本信息。"
+L["No group channel is available for Midnight sync diagnostics."] = "当前没有可用队伍频道，做不了版本诊断。"
+
+-- 至暗之夜工具：/cell 帮助里的命令说明
+L["open Midnight Tools."] = "打开至暗之夜工具。"
+L["show Midnight restriction test CVars."] = "查看至暗之夜限制的测试 CVar。"
+L["request version and sync diagnostics."] = "向队伍请求版本与同步诊断信息。"
+L["flush the queued Midnight comm messages."] = "立即发送排队中的同步消息。"
+L["print the current Midnight restriction state."] = "在聊天框打印当前的限制状态。"
+
+-- 至暗之夜工具：/cell 子命令提示
+L["Midnight tools are only available on Midnight builds."] = "至暗之夜工具只在至暗之夜（12.x）客户端上可用。"
+L["Restriction diagnostics are only available on Midnight builds."] = "限制诊断只在至暗之夜（12.x）客户端上可用。"
+L["Sync diagnostics are only available on Midnight builds."] = "同步诊断只在至暗之夜（12.x）客户端上可用。"
+-- 错误收集（入口在「工具」标签，实际收集由附属插件 Cell_debug 完成）
+L["Error Log"] = "错误收集"
+L["Open Cell_debug"] = "打开 Cell_debug"
+L["Cell_debug is running."] = "Cell_debug 正在运行。"
+L["Cell_debug is not installed. Install the Cell_debug addon to collect error logs."] = "未安装 Cell_debug 附属插件，装上之后才能收集错误日志。"
+L["The error log lives in Cell_debug. Enable it to see the records."] = "错误记录在 Cell_debug 里，启用该插件后即可查看。"
+L["Clear"] = "清空"
+L["Close"] = "关闭"
+L["Copy"] = "复制"
+

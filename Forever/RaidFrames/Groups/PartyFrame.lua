@@ -115,12 +115,25 @@ end
 local function PartyFrame_UpdateLayout(layout, which)
     -- visibility
     if Cell.isRetail then
-        if Cell.vars.groupType ~= "party" or Cell.vars.isHidden then
-            UnregisterAttributeDriver(partyFrame, "state-visibility")
-            partyFrame:Hide()
+        --! 可见性交给引擎的条件驱动：注册/改写驱动本身战斗安全，退组/进组/转团队的
+        --! 瞬间由安全引擎即时切换框体，战斗中也不例外。
+        --! （引擎在战斗中本来就会即时增删成员按钮——安全头原生行为，拦不住；
+        --! 之前静态驱动的问题正在这：按钮被引擎即时藏掉，框体却要等脱战才切，
+        --! 结果旧框体空挂着、新框体又不出现 ⇒「所有框体消失」。）
+        --! 内容（尺寸/点位等受保护操作）战斗中照旧早退，脱战由 F.UpdateLayout 的
+        --! 延迟补跑统一刷新；战斗中新框体短暂沿用旧布局属外观错位，不是消失。
+        --! 内容不再按 groupType 跳过：三套框体都常备内容，引擎即时拉起哪个都不会空白。
+        local autoSwitch = Cell.vars.layoutAutoSwitch
+        local partyLayoutHidden = type(autoSwitch) == "table" and autoSwitch["party"] == "hide"
+        if Cell.vars.isHidden or partyLayoutHidden then
+            RegisterAttributeDriver(partyFrame, "state-visibility", "hide")
             return
-        else
-            RegisterAttributeDriver(partyFrame, "state-visibility", "[@raid1,exists] hide;[@party1,exists] show;[group:party] show;hide")
+        end
+
+        RegisterAttributeDriver(partyFrame, "state-visibility", "[@raid1,exists] hide;[@party1,exists] show;[group:party] show;hide")
+
+        if InCombatLockdown() then
+            return
         end
     else
         -- Classic: with showSolo on the header, this frame stays shown for solo too -- the 0-vs-N
@@ -317,7 +330,24 @@ local function PartyFrame_UpdateLayout(layout, which)
         header:SetAttribute("showPlayer", not layout["main"]["hideSelf"])
     end
 end
-Cell.RegisterCallback("UpdateLayout", "PartyFrame_UpdateLayout", PartyFrame_UpdateLayout)
+--! 幂等缓存：小队框体已经按这个布局名铺过就直接跳过（reason 由 F.UpdateLayout 传 "switch"）。
+--! 缓存只在「脱战 + 正常返回」后写入：战斗中这里只会注册可见性驱动，内容没铺，
+--! 不能记成已铺，否则脱战补跑会被跳过，外观就停在上一个布局上了。
+local partyFrameAppliedLayout
+Cell.RegisterCallback("UpdateLayout", "PartyFrame_UpdateLayout", function(layout, which, reason)
+    local inCombat = InCombatLockdown()
+    if not which and not inCombat and reason == "switch" and Cell.loaded
+        and layout == partyFrameAppliedLayout then
+        return
+    end
+    local ok, err = pcall(PartyFrame_UpdateLayout, layout, which)
+    if not ok then
+        error(err, 0)
+    end
+    if not which and not inCombat and Cell.loaded then
+        partyFrameAppliedLayout = layout
+    end
+end)
 
 -- local function PartyFrame_UpdateVisibility(which)
 --     if not which or which == "party" then

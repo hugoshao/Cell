@@ -562,6 +562,7 @@ local defensives = { -- true: track by name, false: track by id
         [209388] = { -- Bulwark of Order
             [453043] = true,
         },
+        [1311015] = true, -- 圣殿骑士壁垒 - Templar's Bulwark (Forever 新增：吸收盾 100% 最大生命，8 秒)
     },
 
     ["PRIEST"] = {
@@ -639,6 +640,24 @@ local defensives = { -- true: track by name, false: track by id
 }
 
 PruneUnknownSpells(defensives)
+
+-- Forever 客户端（1.60.1）里不少法术查不到名字，会被 PruneUnknownSpells 静默剔掉；
+-- 而引擎容器按 includeSpellIDs 过滤只认 ID、不需要名字。这里按 ID 直接补回。
+local foreverExtraDefensives = {
+    ["PALADIN"] = {
+        [1311015] = true, -- 圣殿骑士壁垒 - Templar's Bulwark
+    },
+}
+if Cell.isForever then
+    for class, ids in pairs(foreverExtraDefensives) do
+        defensives[class] = defensives[class] or {}
+        for id, v in pairs(ids) do
+            if defensives[class][id] == nil then
+                defensives[class][id] = v
+            end
+        end
+    end
+end
 
 function I.GetDefensives()
     return defensives
@@ -1193,7 +1212,6 @@ local spells =  {
     383193, -- 林地护理 - Grove Tending
     439530, -- 共生绽华 - Symbiotic Blooms
     474754, -- 共生关系 - Symbiotic Relationship
-    29166, -- 激活 - Innervate
     -- 429224, -- 次级塞纳里奥结界 - Minor Cenarion Ward (removed in 12.0, Durability of Nature redesigned)
 
     -- evoker
@@ -1372,6 +1390,36 @@ local function MakeHealersIndicatorTable(indicatorName)
     }
 end
 
+--! 登录时这两个框可能同时出现：更新记录（发现新版本）与本补全提示。
+--! 更新记录是 400x450 的独立窗口、默认挂屏幕中央；本提示默认贴 Cell 锚点框左上角，
+--! 而锚点框也在屏幕中央附近，两边会直接叠在一起，玩家不知道关哪个、点哪个。
+--! 更新记录开着就把本提示放到窗口旁边（右边放不下就放左侧），关着就照旧贴锚点框。
+local function PlaceHealersPopup(popup)
+    --! 「要不要修复存档」的框也挂在同一个锚点框上：它开着就往下排一个身位，
+    --! 不管谁先弹（比如玩家在 2 秒窗口里敲了 /cell healers），两个框都不会叠。
+    local anchor = Cell.frames and Cell.frames["anchorFrame"]
+    local legacy = anchor and anchor["legacyProfileReset"]
+    if legacy and legacy.IsShown and legacy:IsShown() then
+        popup:SetPoint("TOPLEFT", legacy, "BOTTOMLEFT", 0, -6)
+        return popup
+    end
+
+    local cl = Cell.frames and Cell.frames["changelogsFrame"]
+    if cl and cl:IsShown() and cl.GetRight and cl:GetRight() then
+        local width = (popup.GetWidth and popup:GetWidth()) or 200
+        if (UIParent:GetWidth() - cl:GetRight()) >= (width + 14) then
+            popup:SetPoint("TOPLEFT", cl, "TOPRIGHT", 8, 0)
+        else
+            --! 始终用同一个定位点（TOPLEFT）：调用方后面还会 SetPoint("TOPLEFT", ...)，
+            --! 若这里用 TOPRIGHT 会留下第二个锚点，整个框被拉变形。
+            popup:SetPoint("TOPLEFT", cl, "TOPLEFT", -(width + 8), 0)
+        end
+    else
+        popup:SetPoint("TOPLEFT")
+    end
+    return popup
+end
+
 function F.PromptHealersIndicator(parent, opts)
     opts = opts or {}
     local layoutTable = Cell.vars.currentLayoutTable
@@ -1401,9 +1449,9 @@ function F.PromptHealersIndicator(parent, opts)
             end
             return false -- already up to date: caller may treat this as "prompt handled"
         end
-        --! CreateConfirmPopup ends with ClearAllPoints + Show but no SetPoint -- anchor it to
-        --! the parent's top-left ourselves, or the per-version update prompt pops up at an
-        --! unanchored spot users never notice (FirstRun anchors its own copy the same way).
+        --! CreateConfirmPopup 结尾只有 ClearAllPoints + Show，没有 SetPoint —— 必须自己定位，
+        --! 否则这个按版本弹的补全提示会落在没人看得见的角落（FirstRun 当年就是自己补的）。
+        --! 定位统一走 PlaceHealersPopup：顺带避开同时打开的「更新记录」窗口。
         local popup = Cell.CreateConfirmPopup(parent, opts.width or 200,
             string.format(L["Healers indicator already exists. Add new spells?"], #missing) .. BuildHealersSpellIcons(missing),
             function()
@@ -1414,15 +1462,14 @@ function F.PromptHealersIndicator(parent, opts)
                 F.ReloadIndicatorList()
                 if opts.onDone then opts.onDone() end
             end, opts.onReject, opts.mask, nil, nil, opts.key)
-        popup:SetPoint("TOPLEFT")
-        return popup
+        return PlaceHealersPopup(popup)
     end
 
     -- opts.existingOnly: don't offer creating the indicator (used by the per-version update prompt)
     if opts.existingOnly then return end
 
     local createText = opts.createText or L["Would you like Cell to create a \"Healers\" indicator (icons)?"]
-    return Cell.CreateConfirmPopup(parent, opts.width or 200,
+    local created = Cell.CreateConfirmPopup(parent, opts.width or 200,
         createText .. BuildHealersSpellIcons(spells),
         function()
             local indicatorName = NextCustomIndicatorName(layoutTable)
@@ -1433,6 +1480,20 @@ function F.PromptHealersIndicator(parent, opts)
             F.ReloadIndicatorList()
             if opts.onDone then opts.onDone() end
         end, opts.onReject, opts.mask, nil, nil, opts.key)
+    return created and PlaceHealersPopup(created) or created
+end
+
+--! 供存档自愈 / 重置使用：返回经过 Forever 法术库过滤的 Healers 权威增益清单（副本）。
+--! 错过版本更新弹窗的玩家，其 Healers.auras 会停在旧列表里（缺圣光守望 / 道标 / 各职业
+--! HoTs）。重置时用它把缺失的法术静默补齐，不依赖玩家去点那次弹窗。
+function F.GetHealersDefaultSpells()
+    return F.Copy(spells)
+end
+
+--! 供存档自愈 / 重置使用：按默认造一个完整的 Healers 指示器表（含完整 auras）。
+--! 某个布局完全没有 Healers 时用它补建，避免重置后该布局一个治疗光环都不显示。
+function F.MakeHealersIndicator(indicatorName)
+    return MakeHealersIndicatorTable(indicatorName)
 end
 
 function F.FirstRun()
@@ -1443,7 +1504,7 @@ function F.FirstRun()
         end,
     })
     if popup then
-        popup:SetPoint("TOPLEFT")
+        -- 定位统一由 PromptHealersIndicator / PlaceHealersPopup 处理，这里只负责显示。
         popup:Show()
     end
 end

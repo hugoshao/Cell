@@ -74,6 +74,7 @@ local function BuildCompatibilityReportData()
         layoutOrder = {},
         indicatorIssueCount = 0,
         layoutIssueCount = 0,
+        structuralIssueCount = 0,
         issueCount = 0,
         hasWarnings = false,
         text = "",
@@ -93,6 +94,11 @@ local function BuildCompatibilityReportData()
             local layoutReport = {
                 name = layoutName,
                 issueCount = 0,
+                --! 结构性问题 = 布局里的内置指示器本身对不上（缺失 / 不认识 / 重复）。
+                --! 这一类修不好就是坏的，值得在标签上挂叹号；而"某个自定义指示器填了已
+                --! 删除的法术 ID"属于用户自己的内容，只写进 关于>兼容性 的正文，不挂叹号
+                --! （否则一个死法术 ID 就能让叹号永远消不掉，玩家只会以为插件坏了）。
+                structuralCount = 0,
                 lines = {},
                 indicatorIssuesByIndex = {},
             }
@@ -107,7 +113,12 @@ local function BuildCompatibilityReportData()
                         lines = {},
                     }
 
-                    if indicator["type"] == "built-in" then
+                    if type(indicator) ~= "table" then
+                        -- 条目本身不是 table（老存档里可能是 true / 字符串）：算结构性问题，
+                        -- 这种条目列表画不出来
+                        tinsert(indicatorIssue.lines, "Entry is not a table")
+                        layoutReport.structuralCount = layoutReport.structuralCount + 1
+                    elseif indicator["type"] == "built-in" then
                         local indicatorName = indicator["indicatorName"] or indicator["name"] or ("built-in-" .. index)
                         builtInCounts[indicatorName] = (builtInCounts[indicatorName] or 0) + 1
                         builtInIndices[indicatorName] = builtInIndices[indicatorName] or {}
@@ -115,6 +126,7 @@ local function BuildCompatibilityReportData()
 
                         if not Cell.defaults.indicatorIndices[indicatorName] then
                             tinsert(indicatorIssue.lines, ("Unsupported built-in indicator: %s"):format(indicatorName))
+                            layoutReport.structuralCount = layoutReport.structuralCount + 1
                         end
                     else
                         local invalidSpellIds = GetInvalidAuraSpellIds(indicator)
@@ -143,6 +155,7 @@ local function BuildCompatibilityReportData()
                         end
                         tinsert(indicatorIssue.lines, ("Duplicate built-in indicator: %s"):format(GetDefaultIndicatorDisplayName(indicatorName)))
                         layoutReport.issueCount = layoutReport.issueCount + 1
+                        layoutReport.structuralCount = layoutReport.structuralCount + 1
                     end
                 end
             end
@@ -158,11 +171,13 @@ local function BuildCompatibilityReportData()
                 table.sort(missingBuiltIns, SortStrings)
                 tinsert(layoutReport.lines, ("Missing built-in indicators: %s"):format(table.concat(missingBuiltIns, ", ")))
                 layoutReport.issueCount = layoutReport.issueCount + 1
+                layoutReport.structuralCount = layoutReport.structuralCount + 1
             end
 
             if layoutReport.issueCount > 0 then
                 report.layouts[layoutName] = layoutReport
                 report.issueCount = report.issueCount + layoutReport.issueCount
+                report.structuralIssueCount = report.structuralIssueCount + layoutReport.structuralCount
                 report.layoutIssueCount = report.layoutIssueCount + 1
                 for _ in pairs(layoutReport.indicatorIssuesByIndex) do
                     report.indicatorIssueCount = report.indicatorIssueCount + 1
@@ -171,7 +186,11 @@ local function BuildCompatibilityReportData()
         end
     end
 
-    report.hasWarnings = report.globalResetRecommended or report.characterResetRecommended or report.issueCount > 0
+    --! 叹号只代表"插件自己修不好的数据问题"（结构性）。
+    --! 老版本号属于建议：用户点过"否"（不想重置存档）之后，以前这个叹号会永远亮着，
+    --! 而数据早被 RepairProfile 补齐了 —— 玩家只会以为插件坏了。版本号提示仍然写在
+    --! 关于>兼容性 的正文里，一条都没少（9.9.16）。
+    report.hasWarnings = report.structuralIssueCount > 0
 
     local lines = {}
     if report.globalResetRecommended then
@@ -229,7 +248,7 @@ local function DismissCompatibilityReset(kind)
     GetCompatibilityDB()[kind] = true
 
     if F.AddAddonNotification then
-        F.AddAddonNotification("warning", "Compatibility warning saved", "Cell will stop asking for a reset for this profile. Open About > Compatibility to review what still needs attention.")
+        F.AddAddonNotification("warning", "Compatibility warning saved", "Cell will stop asking for a reset for this profile. Type /cell diag to review what still needs attention.")
     end
 
     Cell.Fire("UpdateCompatibilityReport")
@@ -245,45 +264,21 @@ function F.Revise()
         F.Debug("CharaDBRevision:", charaDbRevision)
     end
 
-    if CellDB["revise"] and dbRevision < Cell.MIN_VERSION then -- update from an unsupported version
-        if GetCompatibilityDB().globalResetDismissed then
-            return
-        end
-
-        local f = CreateFrame("Frame")
-        f:RegisterEvent("PLAYER_ENTERING_WORLD")
-        f:SetScript("OnEvent", function()
-            f:UnregisterAllEvents()
-            local popup = Cell.CreateConfirmPopup(CellAnchorFrame, 260, L["RESET"].."\n"..L["RESET_YES_NO"], function()
-                CellDB = nil
-                CellCharacterDB = nil
-                ReloadUI()
-            end, function()
-                DismissCompatibilityReset("globalResetDismissed")
-            end)
-            popup:SetPoint("TOPLEFT")
-        end)
-        return
-    end
-
-    if CellCharacterDB and CellCharacterDB["revise"] and charaDbRevision < Cell.MIN_VERSION then -- update from an unsupported version
-        if GetCompatibilityDB().characterResetDismissed then
-            return
-        end
-
-        local f = CreateFrame("Frame")
-        f:RegisterEvent("PLAYER_ENTERING_WORLD")
-        f:SetScript("OnEvent", function()
-            f:UnregisterAllEvents()
-            local popup = Cell.CreateConfirmPopup(CellAnchorFrame, 260, L["RESET_CHARACTER"].."\n|cFFB7B7B7"..L["RESET_INCLUDES"].."|r\n"..L["RESET_YES_NO"], function()
-                CellCharacterDB = nil
-                ReloadUI()
-            end, function()
-                DismissCompatibilityReset("characterResetDismissed")
-            end)
-            popup:SetPoint("TOPLEFT")
-        end)
-        return
+    --! 旧版这里会弹「从过旧的版本更新，需要重置 Cell」，玩家点「是」执行
+    --! CellDB = nil / CellCharacterDB = nil（整档清空）。从 URF / CellForever 接过来的
+    --! 老存档（revise 形如 "vB0.2"，GetRevisionNumber 取首个数字得 0）必然命中这条，
+    --! 等于逼老用户清档 —— Healers 等自建指示器随之消失，玩家只能手动重建。
+    --! 现在改为只记录状态，不再阻断：让下面的迁移链按 dbRevision 守卫逐级跑完，
+    --! 跑完由 F.RepairProfile / F.RepairLayouts 补全缺失字段与布局。
+    local legacyGlobalRevise = CellDB["revise"] ~= nil and dbRevision < Cell.MIN_VERSION
+    local legacyCharacterRevise = CellCharacterDB ~= nil
+        and CellCharacterDB["revise"] ~= nil
+        and charaDbRevision < Cell.MIN_VERSION
+    if legacyGlobalRevise or legacyCharacterRevise then
+        local compat = GetCompatibilityDB()
+        compat.legacyRevision = tostring(CellDB["revise"] or "")
+        compat.legacyMigrated = true
+        F.Debug("legacy profile migrated silently:", compat.legacyRevision)
     end
 
     --[=[
@@ -4032,4 +4027,1083 @@ function F.Revise()
     if CellCharacterDB then
         CellCharacterDB["revise"] = Cell.version
     end
+end
+
+---------------------------------------------------------------------------
+-- Saved layout repair
+---------------------------------------------------------------------------
+-- CellDB is the same variable name an older build on this server ("CellForever", the
+-- URF branch) also declared, so a profile carried over from it can arrive with layouts
+-- that are technically tables but structurally wrong: indicator entries keyed by their
+-- name instead of 1..n, entries that are not tables at all, entries missing
+-- indicatorName/type, or built-in entries missing whole field groups. Any one of those
+-- kills LoadIndicatorList -- it indexes t["indicatorName"] in a bare loop and places the
+-- list buttons by numeric index -- so the entire indicator list (and the settings pane
+-- next to it) comes up blank, with no way back through the UI. Repair it here, before
+-- anything reads the table. Idempotent: a healthy profile is not touched.
+local KNOWN_INDICATOR_TYPES = {
+    ["built-in"] = true, ["icon"] = true, ["icons"] = true, ["text"] = true,
+    ["bar"] = true, ["bars"] = true, ["block"] = true, ["blocks"] = true,
+    ["border"] = true, ["color"] = true, ["glow"] = true, ["overlay"] = true,
+    ["rect"] = true, ["texture"] = true, ["highlightDebuffs"] = true,
+}
+
+--! 老分支（URFForever / CellForever）把 Healers 存成内置 id：
+--!   { id = "healers", kind = "built-in", style = "icons", label = "Healers", auras = {...} }
+--! 没有当前版本要求的 type="icons" / name="Healers" / indicatorName="indicatorN"。
+--! 以前 RepairIndicators 把它当"未知类型的自定义指示器"直接丢掉 —— 玩家看到的就是
+--! "更新之后 Healers 没了"，连手动加的法术一起消失，再点重置也只剩默认清单。
+--! 这类条目带着完整的渲染信息（样式 + 法术表），迁移成当前结构就能原样保住。
+local function IsLegacyHealersEntry(entry)
+    if type(entry) ~= "table" then return false end
+    for _, key in ipairs({ "name", "label", "id" }) do
+        local v = entry[key]
+        if type(v) == "string" and string.lower(v) == "healers" then return true end
+    end
+    return false
+end
+
+local function FillMissingIndicatorFields(entry)
+    local template
+    if entry["type"] == "built-in" then
+        local index = Cell.defaults.indicatorIndices and Cell.defaults.indicatorIndices[entry["indicatorName"]]
+        template = index and Cell.defaults.layout["indicators"][index] or nil
+    elseif I.GetDefaultCustomIndicatorTable then
+        template = I.GetDefaultCustomIndicatorTable(entry["name"] or entry["indicatorName"],
+            entry["indicatorName"], entry["type"], entry["auraType"])
+    end
+    if type(template) ~= "table" then return false end
+
+    local filled = false
+    for key, value in pairs(template) do
+        if entry[key] == nil and key ~= "enabled" then
+            entry[key] = type(value) == "table" and F.Copy(value) or value
+            filled = true
+        end
+    end
+    return filled
+end
+
+local function RepairIndicators(layoutName, layout, report)
+    local list = layout["indicators"]
+    local builtIns = Cell.defaults.builtIns
+    local indexOf = Cell.defaults.indicatorIndices
+    local defaults = Cell.defaults.layout["indicators"]
+
+    -- collect keys in a stable order: array positions first, then name-keyed leftovers
+    local numericKeys, stringKeys = {}, {}
+    for key in pairs(list) do
+        if type(key) == "number" then
+            numericKeys[#numericKeys + 1] = key
+        else
+            stringKeys[#stringKeys + 1] = key
+        end
+    end
+    table.sort(numericKeys, SortNumbers)
+    table.sort(stringKeys, SortStrings)
+
+    local ordered = {}
+    for _, key in ipairs(numericKeys) do ordered[#ordered + 1] = { key = key, entry = list[key] } end
+    for _, key in ipairs(stringKeys) do ordered[#ordered + 1] = { key = key, entry = list[key] } end
+
+    local byName, slotOf, customs = {}, {}, {}
+    for _, item in ipairs(ordered) do
+        local entry = item.entry
+        local keep = type(entry) == "table"
+
+        --! 老分支的 Healers 先补成当前结构（type/name/auraType/占位 indicatorName），
+        --! 否则下面的通用检查会把它当"没有 indicatorName 的自定义条目"丢掉。
+        --! 占位名 "\1healers" 在本函数末尾统一换成空闲的 indicatorN。
+        if keep and not KNOWN_INDICATOR_TYPES[entry["type"]] and IsLegacyHealersEntry(entry) then
+            entry["type"] = "icons"
+            entry["name"] = "Healers"
+            entry["auraType"] = entry["auraType"] or "buff"
+            entry["castBy"] = entry["castBy"] or "me"
+            if entry["enabled"] == nil then entry["enabled"] = true end
+            entry["auras"] = type(entry["auras"]) == "table" and entry["auras"] or {}
+            if type(entry["indicatorName"]) ~= "string" or entry["indicatorName"] == "" then
+                entry["indicatorName"] = "\1healers"
+            end
+        end
+
+        if keep and (type(entry["indicatorName"]) ~= "string" or entry["indicatorName"] == "") then
+            -- some broken saves kept the name only in the key
+            if type(item.key) == "string" and item.key ~= "" then
+                entry["indicatorName"] = item.key
+            else
+                keep = false
+            end
+        end
+
+        local name = keep and entry["indicatorName"] or nil
+        if keep and not KNOWN_INDICATOR_TYPES[entry["type"]] then
+            if indexOf[name] then
+                entry["type"] = "built-in" -- lost or stale "type", recoverable by name
+            else
+                keep = false -- custom entry of an unknown kind: no renderer can draw it
+            end
+        end
+
+        --! 标着 type="built-in"、名字却对不上任何现有内置指示器的条目：老版本（含 URF /
+        --! CellForever）留下的、这个版本已经没有的指示器。以前这里会把它当成"自定义"保留，
+        --! 后果有三个，正好是玩家反馈的那三条：
+        --!   1) 它的 name 可能是 nil ⇒ 列表里 SetText(nil) 直接抛错 ⇒ 整个指示器列表空白；
+        --!   2) 兼容性报告永远报 Unsupported built-in ⇒ 指示器 / 关于 两个叹号永远消不掉；
+        --!   3) 没有任何渲染器能画它，留着毫无用处。
+        --! 所以这里直接丢掉。
+        if keep and entry["type"] == "built-in" and not indexOf[name] then
+            keep = false
+            report.dropped[#report.dropped + 1] = layoutName .. "." .. tostring(item.key)
+                .. " (unknown built-in " .. tostring(name) .. ")"
+        end
+
+        if keep then
+            if FillMissingIndicatorFields(entry) then report.filled = report.filled + 1 end
+            if entry["type"] == "built-in" and indexOf[name] then
+                if byName[name] then
+                    report.dropped[#report.dropped + 1] = layoutName .. "." .. tostring(item.key) .. " (duplicate)"
+                else
+                    byName[name] = entry
+                    slotOf[name] = item.key
+                end
+            else
+                customs[#customs + 1] = entry
+            end
+        else
+            report.dropped[#report.dropped + 1] = layoutName .. "." .. tostring(item.key)
+        end
+    end
+
+    -- Slot order is not cosmetic: the rest of the add-on reads built-ins by position
+    -- (currentLayoutTable.indicators[Cell.defaults.indicatorIndices.healthThresholds],
+    -- `i <= builtIns` checks in the importer and in Revise, ...). So rather than just
+    -- packing whatever survived into 1..n, put every built-in back into its own slot and
+    -- restore any that went missing from the defaults -- exactly what the migration in
+    -- F.Revise() does, except this one also runs on an unchanged version number.
+    --
+    -- Two passes so a healthy layout is never moved even by one slot: pass 1 keeps every
+    -- built-in that already sits in the slot it names, pass 2 only fills what pass 1 left
+    -- empty. Assigning straight from byName (the old way) would reshuffle a save whose
+    -- built-ins are merely listed out of order, which the user reads as "reset to default".
+    local rebuilt = {}
+    for i = 1, builtIns do
+        local def = defaults[i]
+        local name = def and def["indicatorName"]
+        if name and byName[name] and slotOf[name] == i then
+            rebuilt[i] = byName[name]
+            byName[name] = nil
+        end
+    end
+    for i = 1, builtIns do
+        if not rebuilt[i] then
+            local def = defaults[i]
+            local name = def and def["indicatorName"]
+            local entry = name and byName[name] or nil
+            if entry then
+                rebuilt[i] = entry
+                byName[name] = nil
+                report.moved = report.moved + 1
+            elseif def then
+                rebuilt[i] = F.Copy(def)
+                report.restored = report.restored + 1
+            end
+        end
+    end
+    --! 迁移过来的 Healers 用占位名，这里统一换成空闲的 indicatorN（不和已有自定义撞名）。
+    do
+        local usedNames, nextN = {}, 1
+        for _, entry in ipairs(customs) do
+            local nm = entry["indicatorName"]
+            if type(nm) == "string" and nm ~= "\1healers" then usedNames[nm] = true end
+        end
+        for _, entry in ipairs(customs) do
+            if entry["indicatorName"] == "\1healers" then
+                while usedNames["indicator" .. nextN] do nextN = nextN + 1 end
+                entry["indicatorName"] = "indicator" .. nextN
+                usedNames[entry["indicatorName"]] = true
+            end
+        end
+    end
+    for _, entry in ipairs(customs) do rebuilt[#rebuilt + 1] = entry end
+    for name in pairs(byName) do
+        report.dropped[#report.dropped + 1] = layoutName .. "." .. name .. " (duplicate)"
+    end
+
+    -- rewrite only when something actually moved; same references in the same slots means
+    -- the save was already healthy. Count keys instead of #list: a table with holes has an
+    -- undefined length, and a wrong guess here would rewrite a layout that was fine.
+    local unchanged = (#numericKeys + #stringKeys) == #rebuilt
+    if unchanged then
+        for i = 1, #rebuilt do
+            if list[i] ~= rebuilt[i] then unchanged = false; break end
+        end
+    end
+    if unchanged then return end
+
+    layout["indicators"] = rebuilt
+    report.reindexed[#report.reindexed + 1] = layoutName
+end
+
+-- force = throw the saved layouts away and rebuild every one of them from the defaults.
+-- Only for a save that is beyond repair (or a user who explicitly asks): it drops all of
+-- their positions/sizes, which is exactly what /run Cell.funcs.RepairLayouts(true) means.
+function F.RepairLayouts(force)
+    if type(Cell.defaults) ~= "table" or type(Cell.defaults.layout) ~= "table" then return end
+    -- with no CellDB yet there is nothing to repair: F.Revise() builds a fresh one
+    if type(CellDB) ~= "table" then return end
+    if type(Cell.defaults.layout["indicators"]) ~= "table" then return end
+    if type(Cell.defaults.indicatorIndices) ~= "table" then return end
+    -- without the full built-in default set we cannot restore missing slots, and a partial
+    -- restore would be worse than leaving the save alone
+    if type(Cell.defaults.builtIns) ~= "number" or #Cell.defaults.layout["indicators"] < Cell.defaults.builtIns then
+        return
+    end
+
+    local report = { dropped = {}, reindexed = {}, rebuilt = {}, filled = 0, restored = 0, moved = 0 }
+
+    -- A missing or non-table layouts table is the fatal case, not a reason to bail out: every
+    -- caller dereferences CellDB["layouts"]["default"] unconditionally, so leaving it broken
+    -- means the whole add-on stays dead for that character.
+    if type(CellDB["layouts"]) ~= "table" then
+        CellDB["layouts"] = {}
+        report.rebuilt[#report.rebuilt + 1] = "layouts"
+    end
+    if type(CellDB["layouts"]["default"]) ~= "table" then
+        CellDB["layouts"]["default"] = F.Copy(Cell.defaults.layout)
+        report.rebuilt[#report.rebuilt + 1] = "default"
+    end
+
+    for layoutKey, layout in pairs(CellDB["layouts"]) do
+        local layoutName = tostring(layoutKey)
+        if force or type(layout) ~= "table" then
+            CellDB["layouts"][layoutKey] = F.Copy(Cell.defaults.layout)
+            report.rebuilt[#report.rebuilt + 1] = layoutName
+        elseif type(layout["indicators"]) ~= "table" then
+            layout["indicators"] = F.Copy(Cell.defaults.layout["indicators"])
+            report.rebuilt[#report.rebuilt + 1] = layoutName
+        else
+            RepairIndicators(layoutName, layout, report)
+        end
+    end
+
+    --! 每次登录都做，不看版本号：自定义的"虚弱灵魂"块（不管谁建的）在战斗里必然失效，
+    --! 留着只会让人以为它能用；顺带清掉老版本残留的 playerCastDebuff 开关。
+    if F.RemoveCustomWeakSoulIndicators then
+        local wsRemoved, wsCleared = F.RemoveCustomWeakSoulIndicators()
+        if (wsRemoved or 0) > 0 or (wsCleared or 0) > 0 then
+            F.Debug("|cffFFAA00RepairLayouts:|r weakened soul custom", wsRemoved, "flag cleared", wsCleared)
+        end
+    end
+
+    local total = #report.dropped + #report.reindexed + #report.rebuilt
+    if total == 0 then return end
+
+    -- keep a small record so a later bug report can show what was repaired
+    CellDB["layoutRepair"] = {
+        time = date("%Y-%m-%d %H:%M"),
+        dropped = report.dropped,
+        reindexed = report.reindexed,
+        rebuilt = report.rebuilt,
+    }
+
+    F.Debug("|cffFFAA00RepairLayouts:|r dropped", #report.dropped,
+        "reindexed", #report.reindexed, "rebuilt", #report.rebuilt,
+        "restored", report.restored, "moved", report.moved, "filled", report.filled)
+    F.Print("|cffFFAA00Cell|r " .. string.format(
+        L["Your saved layout data was damaged (from an older version) and has been repaired automatically. %d problem(s) fixed."],
+        total))
+end
+
+---------------------------------------------------------------------------
+-- profile <-> defaults：把老存档当成"缺了一半默认值的新存档"补齐
+---------------------------------------------------------------------------
+--! 为什么修了两轮还有人截图"列表空 + 两个叹号"（9.9.16 的定性）：
+--! 从别的分支（URF / CellForever，甚至就是同一目录名 AddOns\Cell 覆盖装的）接过来的
+--! CellDB，`revise` 是 "r277..." 这种高版本号，于是 F.Revise() 里所有 `dbRevision < N`
+--! 的迁移一条都不会跑；但数据本身是旧结构：
+--!   * 后加的分组（raid_mythic / battleground40）在 layoutAutoSwitch 里没有条目
+--!     ⇒ F.UpdateLayout 取到 layout == nil ⇒ Cell.vars.currentLayoutTable == nil
+--!     ⇒ 指示器列表一列都不建、右边设置面板也一起空（两个空，其实同一个 nil）；
+--!   * 后加的布局字段（main.roleOrder / barOrientation …）没有 ⇒ 设置页读 nil 抛错；
+--!   * 指示器名单还是别的分支那套 ⇒ 结构性问题永远清不掉 ⇒ 叹号永远亮。
+--! 所以这里不再信版本号，直接拿 Cell.defaults 当模板逐键补齐：只补缺失、绝不覆盖。
+local function MergeMissingDefaults(target, defaults)
+    if type(target) ~= "table" or type(defaults) ~= "table" then return 0 end
+
+    local filled = 0
+    for key, value in pairs(defaults) do
+        local current = target[key]
+        if type(value) == "table" then
+            if type(current) ~= "table" then
+                -- 老存档把表存成了字符串 / 布尔 / 数字：整份换回默认值
+                target[key] = F.Copy(value)
+                filled = filled + 1
+            else
+                filled = filled + MergeMissingDefaults(current, value)
+            end
+        elseif current == nil then
+            target[key] = value
+            filled = filled + 1
+        end
+    end
+    return filled
+end
+
+-- indicators 必须排除：它是数组（1..builtIns 固定槽位），逐键补会往后面塞默认条目，
+-- 把 RepairIndicators 的"按槽位归位"判定搅乱。
+local layoutDefaultsNoIndicators
+local function GetLayoutDefaultsWithoutIndicators()
+    if layoutDefaultsNoIndicators then return layoutDefaultsNoIndicators end
+    layoutDefaultsNoIndicators = {}
+    for key, value in pairs(Cell.defaults.layout or {}) do
+        if key ~= "indicators" then layoutDefaultsNoIndicators[key] = value end
+    end
+    return layoutDefaultsNoIndicators
+end
+
+-- 取布局表；不存在就按默认建一份。任何"布局名没有了"的调用方都应该走这里，
+-- 而不是自己去 CellDB["layouts"][name] 拿一个 nil 然后让整块 UI 变空白。
+function F.EnsureLayout(layoutName)
+    if type(CellDB) ~= "table" then return nil end
+    if type(Cell.defaults) ~= "table" or type(Cell.defaults.layout) ~= "table" then return nil end
+    if type(CellDB["layouts"]) ~= "table" then CellDB["layouts"] = {} end
+
+    local name = layoutName
+    if type(name) ~= "string" or name == "" then name = "default" end
+
+    local layout = CellDB["layouts"][name]
+    if type(layout) ~= "table" then
+        layout = F.Copy(Cell.defaults.layout)
+        CellDB["layouts"][name] = layout
+        F.Debug("|cffFFAA00EnsureLayout:|r created", name)
+    end
+    return layout, name
+end
+
+--! layoutAutoSwitch 是老存档里最容易缺东西的一块：默认表里有 8 个分组，
+--! 而 F.UpdateLayout 直接 `Cell.vars.layoutAutoSwitch[layoutGroupType]` —— 缺一个键就是
+--! layout == nil，于是 currentLayoutTable == nil，指示器页两个面板全空，且不会报错。
+--! 9.9.15：第二轮布局判定从"位置"改成"团队真实人数"（1-10 / 11-15 / 16-25 / 26-40）。
+--! 老存档的旧设定值不能丢：拿玩家真正设过的那个值当基准铺到四个新档位上，
+--! 战场两档（1-15 / 16-40）再覆盖到人数最接近的 11-15 / 26-40。只跑一次。
+local function MigrateRaidSizeLayout()
+    if type(CellDB) ~= "table" then return end
+    if CellDB["raidSizeLayoutMigrated"] then return end
+
+    local autoSwitch = CellDB["layoutAutoSwitch"]
+    if type(autoSwitch) ~= "table" then return end
+    if type(Cell.RAID_SIZE_GROUP_TYPES) ~= "table" then return end
+    CellDB["raidSizeLayoutMigrated"] = true
+
+    local oldKeys = {"raid_outdoor", "raid_instance", "raid_mythic", "arena"}
+
+    local function isSet(v)
+        return type(v) == "string" and v ~= "" and v ~= "default"
+    end
+
+    for _, map in pairs(autoSwitch) do
+        if type(map) == "table" then
+            for _, groupTable in pairs(map) do
+                if type(groupTable) == "table" then
+                    local base
+                    for _, oldKey in ipairs(oldKeys) do
+                        if isSet(groupTable[oldKey]) then
+                            base = groupTable[oldKey]
+                            break
+                        end
+                    end
+                    if base then
+                        for _, key in ipairs(Cell.RAID_SIZE_GROUP_TYPES) do
+                            if not isSet(groupTable[key]) then
+                                groupTable[key] = base
+                            end
+                        end
+                    end
+                    if isSet(groupTable["battleground15"]) then
+                        groupTable["raid_11_15"] = groupTable["battleground15"]
+                    end
+                    if isSet(groupTable["battleground40"]) then
+                        groupTable["raid_26_40"] = groupTable["battleground40"]
+                    end
+                end
+            end
+        end
+    end
+end
+F.MigrateRaidSizeLayout = MigrateRaidSizeLayout
+
+function F.RepairAutoSwitch()
+    if type(CellDB) ~= "table" then return 0 end
+    if type(Cell.defaults.layoutAutoSwitch) ~= "table" then return 0 end
+    if type(CellDB["layouts"]) ~= "table" then return 0 end
+
+    -- 先把老键的设定搬到人数档位上（只跑一次），再补缺失的键
+    MigrateRaidSizeLayout()
+
+    local layouts = CellDB["layouts"]
+    local defaults = Cell.defaults.layoutAutoSwitch
+    local filled = 0
+
+    if type(CellDB["layoutAutoSwitch"]) ~= "table" then
+        CellDB["layoutAutoSwitch"] = {}
+        filled = filled + 1
+    end
+    local autoSwitch = CellDB["layoutAutoSwitch"]
+
+    -- role：三个角色各一张 groupType -> 布局名 的表
+    if type(autoSwitch["role"]) ~= "table" then
+        autoSwitch["role"] = {}
+        filled = filled + 1
+    end
+    local roleTable = autoSwitch["role"]
+    for _, roleName in ipairs({"TANK", "HEALER", "DAMAGER"}) do
+        if type(roleTable[roleName]) ~= "table" then
+            roleTable[roleName] = F.Copy(defaults)
+            filled = filled + 1
+        else
+            filled = filled + MergeMissingDefaults(roleTable[roleName], defaults)
+        end
+    end
+
+    -- 职业表：老结构可能少一层（分组名直挂布局名），那种表里全是字符串，
+    -- 后面拿它当 `groupType -> 布局名` 的表用就会抛错。整表切成 {}（等于没单独设过），
+    -- 效果是回落到 role 那套。
+    for class, specTable in pairs(autoSwitch) do
+        if class ~= "role" then
+            if type(specTable) ~= "table" then
+                autoSwitch[class] = {}
+                filled = filled + 1
+            else
+                for spec, groupTable in pairs(specTable) do
+                    if type(groupTable) ~= "table" then
+                        specTable[spec] = nil
+                        filled = filled + 1
+                    else
+                        --! 分专精表是当年从 role 表整份复制的，之后新加的档位键它没有；
+                        --! 缺键会让 UpdateLayout 拿到 nil 布局名（列表空白 / 直接报错）。
+                        filled = filled + MergeMissingDefaults(groupTable, defaults)
+                    end
+                end
+            end
+        end
+    end
+
+    -- 指向已删除布局的一律回落 default。以前这段是裸 pairs（没有一层 type 判断），
+    -- 老结构里随便一条字符串就能让整段抛错、后面全不执行。
+    for _, map in pairs(autoSwitch) do
+        if type(map) == "table" then
+            for _, groupTable in pairs(map) do
+                if type(groupTable) == "table" then
+                    for groupType, layout in pairs(groupTable) do
+                        -- 布局名允许字符串和数字（老存档里出现过数字键的布局）
+                        local kind = type(layout)
+                        if layout ~= "hide" and ((kind ~= "string" and kind ~= "number") or not layouts[layout]) then
+                            groupTable[groupType] = "default"
+                            filled = filled + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return filled
+end
+
+-- 一次把"老存档被当成正常存档"的所有后果补齐。幂等：健康存档一个值都不动。
+-- 调用点：Core.lua 的 ADDON_LOADED（F.Revise 之前）、/cell repair、/cell fix。
+function F.RepairProfile()
+    if type(CellDB) ~= "table" then return end
+    if type(Cell.defaults) ~= "table" then return end
+
+    local filled = 0
+
+    -- 1) 外观（设置页每一项都直接读这些键）
+    if type(Cell.defaults.appearance) == "table" then
+        if type(CellDB["appearance"]) ~= "table" then CellDB["appearance"] = {} end
+        filled = filled + MergeMissingDefaults(CellDB["appearance"], Cell.defaults.appearance)
+    end
+
+    -- 2) 每个布局的字段（indicators 归 RepairLayouts 管）
+    if type(Cell.defaults.layout) == "table" then
+        if type(CellDB["layouts"]) ~= "table" then CellDB["layouts"] = {} end
+        local shim = GetLayoutDefaultsWithoutIndicators()
+        for _, layout in pairs(CellDB["layouts"]) do
+            if type(layout) == "table" then
+                filled = filled + MergeMissingDefaults(layout, shim)
+            end
+        end
+        F.EnsureLayout("default")
+    end
+
+    -- 3) 指示器列表（按名归位 / 补缺 / 丢掉不认识的内置）
+    local okLayouts, layoutsErr = pcall(F.RepairLayouts)
+    if not okLayouts then F.Debug("|cffff7777RepairLayouts failed:|r", layoutsErr) end
+
+    -- 4) 自动切换
+    local okAuto, autoResult = pcall(F.RepairAutoSwitch)
+    if okAuto then
+        filled = filled + (tonumber(autoResult) or 0)
+    else
+        F.Debug("|cffff7777RepairAutoSwitch failed:|r", autoResult)
+    end
+
+    -- 5) 兜底验证：RepairIndicators 之后仍然"缺内置 / 不认识的内置 / 重复 / 名字空"的布局
+    --    就整份重建。只有走到这里才会丢玩家位置，所以放最后，并且只在这种真修不好的情况下执行 ——
+    --    宁可恢复默认，也不能留一个"列表永远空白 + 叹号永远亮"的死档。
+    local rebuilt = {}
+    if type(Cell.defaults.indicatorIndices) == "table" and type(CellDB["layouts"]) == "table" then
+        for name, layout in pairs(CellDB["layouts"]) do
+            if type(layout) == "table" and type(layout["indicators"]) == "table" then
+                local seen, broken = {}, false
+                for _, entry in pairs(layout["indicators"]) do
+                    if type(entry) ~= "table" then
+                        broken = true
+                    elseif entry["type"] == "built-in" then
+                        local indicatorName = entry["indicatorName"]
+                        if not Cell.defaults.indicatorIndices[indicatorName] or seen[indicatorName] then
+                            broken = true
+                        else
+                            seen[indicatorName] = true
+                        end
+                    end
+                end
+                if not broken then
+                    for indicatorName in pairs(Cell.defaults.indicatorIndices) do
+                        if not seen[indicatorName] then broken = true; break end
+                    end
+                end
+                if broken and F.ForceRebuildLayout then
+                    F.ForceRebuildLayout(name)
+                    rebuilt[#rebuilt + 1] = tostring(name)
+                end
+            end
+        end
+    end
+
+    if filled > 0 or #rebuilt > 0 then
+        CellDB["profileRepair"] = {
+            time = date("%Y-%m-%d %H:%M"),
+            filled = filled,
+            rebuilt = rebuilt,
+            version = Cell.version,
+        }
+        F.Debug("|cffFFAA00RepairProfile:|r filled", filled, "rebuilt", table.concat(rebuilt, ","))
+    end
+
+    return filled, rebuilt
+end
+
+--! 强制把"配置类"存档写回默认值。这是留给玩家的最后一颗按钮：
+--! 加载期自愈（RepairProfile）只补缺、不覆盖，所以它修不了"数据齐全但摆错了 / 结构对但
+--! 内容让 UI 画不出来"的档；这种档以前只能删 SavedVariables，等于把点击施法也一起丢掉。
+--! 这里只重置「布局 / 指示器 / 外观 / 自动切换」四块，点击施法、黑名单、昵称、
+--! 备份、通知、代码片段全部保留。重置前强制做一份备份（关于 > 备份 里可还原）。
+local RESET_PROFILE_KEYS = {"layouts", "layoutAutoSwitch", "appearance"}
+
+-- 兼容性报告是纯读的（不写存档），重置完用它验收「指示器 / 关于 上的叹号是不是真的灭了」。
+local function CountStructuralIssues()
+    local ok, report = pcall(BuildCompatibilityReportData)
+    if not ok or type(report) ~= "table" then return nil end
+    return tonumber(report["structuralIssueCount"]) or 0
+end
+
+--! 重置只该清「损坏的内置结构」，不该删玩家自己建的指示器。最典型的就是 Healers：
+--! 它是玩家通过首次运行 / 版本更新弹窗自建的 type="icons" 自定义指示器，不在默认的
+--! 35 个内置里。以前 ResetProfile 把 layouts 整块清空再按默认重建，Healers 连同所有
+--! 自建光环一起消失 —— 玩家看到的就是「重置后 HoTs / 圣光守望全没了，得手动加回来」。
+--! 这里在清档前把所有「结构完整的自定义指示器」按布局名抢救出来，重建后再原样放回。
+--! 只保留 type 合法 + name/indicatorName 都是非空串的条目：这类条目 RepairIndicators
+--! 本来就会留在 customs 里，不会造成白板，也不计入 structuralIssueCount（叹号不会复燃）。
+local function RescueCustomIndicators()
+    local saved = {}
+    if type(CellDB) ~= "table" or type(CellDB["layouts"]) ~= "table" then return saved end
+    for layoutName, layout in pairs(CellDB["layouts"]) do
+        if type(layout) == "table" and type(layout["indicators"]) == "table" then
+            local customs = {}
+            for _, ind in pairs(layout["indicators"]) do
+                local legacyHealers = type(ind) == "table" and IsLegacyHealersEntry(ind)
+                    and not KNOWN_INDICATOR_TYPES[ind["type"]]
+                if type(ind) == "table" and ind["type"] ~= "built-in"
+                    and (KNOWN_INDICATOR_TYPES[ind["type"]] or legacyHealers)
+                    and ((type(ind["name"]) == "string" and ind["name"] ~= "") or legacyHealers)
+                    and ((type(ind["indicatorName"]) == "string" and ind["indicatorName"] ~= "") or legacyHealers) then
+                    if legacyHealers then
+                        ind["type"] = "icons"
+                        ind["name"] = "Healers"
+                        ind["auraType"] = ind["auraType"] or "buff"
+                        ind["castBy"] = ind["castBy"] or "me"
+                        if ind["enabled"] == nil then ind["enabled"] = true end
+                        ind["auras"] = type(ind["auras"]) == "table" and ind["auras"] or {}
+                        ind["indicatorName"] = nil -- 交给 RestoreCustomIndicators 分配空闲名
+                    end
+                    customs[#customs + 1] = F.Copy(ind)
+                end
+            end
+            if #customs > 0 then saved[layoutName] = customs end
+        end
+    end
+    return saved
+end
+
+local function RestoreCustomIndicators(saved)
+    local restored = 0
+    if type(saved) ~= "table" or type(CellDB) ~= "table" or type(CellDB["layouts"]) ~= "table" then
+        return restored
+    end
+    for layoutName, customs in pairs(saved) do
+        local layout = CellDB["layouts"][layoutName]
+        if type(layout) ~= "table" then
+            -- 自建布局在重建时一起没了：按默认建一份再放回，别把里的自定义指示器丢了
+            layout = F.Copy(Cell.defaults.layout)
+            CellDB["layouts"][layoutName] = layout
+        end
+        if type(layout["indicators"]) ~= "table" then layout["indicators"] = {} end
+        local usedNames, nextN = {}, 1
+        for _, e in pairs(layout["indicators"]) do
+            if type(e) == "table" and type(e["indicatorName"]) == "string" then
+                usedNames[e["indicatorName"]] = true
+            end
+        end
+        for _, ind in ipairs(customs) do
+            local nm = ind["indicatorName"]
+            if type(nm) ~= "string" or nm == "" then
+                while usedNames["indicator" .. nextN] do nextN = nextN + 1 end
+                nm = "indicator" .. nextN
+                ind["indicatorName"] = nm
+            end
+            local exists = false
+            for _, e in pairs(layout["indicators"]) do
+                if type(e) == "table" and (e["indicatorName"] == nm
+                    or (ind["name"] == "Healers" and e["name"] == "Healers")) then
+                    exists = true
+                    break
+                end
+            end
+            if not exists then
+                tinsert(layout["indicators"], ind)
+                usedNames[nm] = true
+                restored = restored + 1
+            end
+        end
+    end
+    return restored
+end
+
+--! 重置时把 Healers 增益补到版本权威清单。错过版本更新「补新法术」弹窗的玩家，
+--! 其 Healers.auras 会停在旧列表里 —— 圣光守望 R1/R2/R3、道标、各职业 HoTs 全刷不出来。
+--! 玩家点了重置就等于要一份「当前版本健康默认」，所以这里静默把缺失的默认法术补齐，
+--! 不再依赖那次已被关掉的弹窗。已存在就补 auras；某个布局完全没有就按默认补建一个。
+local function CompleteHealersAuras()
+    local added, created = 0, 0
+    if type(CellDB) ~= "table" or type(CellDB["layouts"]) ~= "table" then
+        return added, created
+    end
+    if type(F.GetHealersDefaultSpells) ~= "function" then return added, created end
+    local ok, defaultSpells = pcall(F.GetHealersDefaultSpells)
+    if not ok or type(defaultSpells) ~= "table" or #defaultSpells == 0 then
+        return added, created
+    end
+    for layoutName, layout in pairs(CellDB["layouts"]) do
+        if type(layout) == "table" and type(layout["indicators"]) == "table" then
+            local healers
+            for _, ind in pairs(layout["indicators"]) do
+                if type(ind) == "table"
+                    and (ind["name"] == "Healers" or IsLegacyHealersEntry(ind)) then
+                    healers = ind
+                    break
+                end
+            end
+            if healers then
+                --! 老结构就算命中也要先迁成当前结构，否则补了 auras 也画不出来。
+                if not KNOWN_INDICATOR_TYPES[healers["type"]] or healers["name"] ~= "Healers" then
+                    healers["type"] = "icons"
+                    healers["name"] = "Healers"
+                    healers["auraType"] = healers["auraType"] or "buff"
+                    healers["castBy"] = healers["castBy"] or "me"
+                    if healers["enabled"] == nil then healers["enabled"] = true end
+                    if type(healers["indicatorName"]) ~= "string" or healers["indicatorName"] == "" then
+                        local used, n = {}, 1
+                        for _, e in pairs(layout["indicators"]) do
+                            if type(e) == "table" and type(e["indicatorName"]) == "string" then
+                                used[e["indicatorName"]] = true
+                            end
+                        end
+                        while used["indicator" .. n] do n = n + 1 end
+                        healers["indicatorName"] = "indicator" .. n
+                    end
+                end
+                if type(healers["auras"]) ~= "table" then healers["auras"] = {} end
+                local seen = {}
+                for _, id in ipairs(healers["auras"]) do seen[id] = true end
+                for _, id in ipairs(defaultSpells) do
+                    if not seen[id] then
+                        tinsert(healers["auras"], id)
+                        seen[id] = true
+                        added = added + 1
+                    end
+                end
+            elseif layoutName == "default" and type(F.MakeHealersIndicator) == "function" then
+                -- 该布局一个 Healers 都没有（老分支白板 / 老存档）：按默认补建，避免重置后
+                -- 这个布局一个治疗光环都不显示。用下一个空闲的 indicatorN 名字，别撞已有的。
+                local used, maxN = {}, 0
+                for _, ind in pairs(layout["indicators"]) do
+                    if type(ind) == "table" and type(ind["indicatorName"]) == "string" then
+                        used[ind["indicatorName"]] = true
+                        local n = tonumber(ind["indicatorName"]:match("%d+"))
+                        if n and n > maxN then maxN = n end
+                    end
+                end
+                local name, i = nil, maxN + 1
+                while true do
+                    name = "indicator" .. i
+                    if not used[name] then break end
+                    i = i + 1
+                end
+                local madeOK, t = pcall(F.MakeHealersIndicator, name)
+                if madeOK and type(t) == "table" then
+                    tinsert(layout["indicators"], t)
+                    created = created + 1
+                    added = added + #(t["auras"] or {})
+                end
+            end
+        end
+    end
+    return added, created
+end
+
+function F.ResetProfile(opts)
+    opts = type(opts) == "table" and opts or {}
+    if type(CellDB) ~= "table" then return false end
+    if type(Cell.defaults) ~= "table" then return false end
+
+    -- 0) 先抢救玩家自建的自定义指示器（Healers / 自建光环等）。必须发生在清 layouts 之前。
+    local rescued = RescueCustomIndicators()
+
+    -- 1) 先备份。备份失败也要继续（玩家是主动来重置的，不能因为备份挂住）。
+    local backupOK = pcall(function()
+        if F.CreateBackupSnapshot then
+            F.CreateBackupSnapshot(opts["desc"] or (L["Auto backup before settings reset"] or "Auto backup before settings reset"), {
+                ["tag"] = "Profile",
+                ["type"] = "profile_reset",
+                ["signature"] = "profile_reset",
+            })
+        end
+    end)
+
+    -- 2) 清掉配置块，清掉自愈留下的取证表（它们只记录旧结构，留着会误导下一次诊断）。
+    for _, key in ipairs(RESET_PROFILE_KEYS) do
+        CellDB[key] = nil
+    end
+    CellDB["brokenLayouts"] = nil
+    CellDB["profileRepair"] = nil
+    CellDB["layoutRepair"] = nil
+    CellDB["profileReset"] = {
+        ["time"] = date("%Y-%m-%d %H:%M"),
+        ["version"] = Cell.version,
+        ["backupOK"] = backupOK and true or false,
+    }
+    -- 重置完就是一个"当前版本的默认存档"，版本号也要跟上：否则
+    -- GetCompatibilityReport 仍然报"存档版本过旧"，下次登录又弹一次重置框。
+    if type(Cell.version) == "string" then CellDB["revise"] = Cell.version end
+    -- 兼容性弹窗的"已忽略"标记一起清掉：重置完就是健康档，不该再问"要不要重置存档"。
+    CellDB["compatibility"] = nil
+    if type(CellCharacterDB) == "table" then
+        CellCharacterDB["compatibility"] = nil
+        if type(Cell.version) == "string" then CellCharacterDB["revise"] = Cell.version end
+    end
+
+    -- 3) 立刻按默认重建骨架，保证 reload 之前内存里也是可用的
+    local ok, err = pcall(F.RepairProfile)
+    if not ok then F.Debug("|cffff7777ResetProfile failed:|r", err) end
+
+    -- indicatorPreview 不在 Cell.defaults 里（在 Core 里初始化），重置时要自己补，
+    -- 否则指示器页签读 CellDB["indicatorPreview"]["scale"] 会直接抛错。
+    if type(CellDB["indicatorPreview"]) ~= "table" then
+        CellDB["indicatorPreview"] = {["scale"] = 2, ["showAll"] = false}
+    end
+
+    -- 4) 强制验收：指示器 / 关于 两个标签上的红叹号只看 structuralIssueCount，
+    --    重置完必须是 0，否则玩家会觉得"点了重置还是没修好"（前四次就是栽在这）。
+    --    正常情况第 3 步重建出来就干净；走到下面说明还有别的东西把布局写回了旧结构，
+    --    那就一路升级到"整份按默认重建"，不允许留半成品。
+    local structural = CountStructuralIssues()
+    local rebuildPasses = 0
+
+    if structural and structural > 0 then
+        if type(CellDB["layouts"]) == "table" then
+            local names = {}
+            for name in pairs(CellDB["layouts"]) do names[#names + 1] = name end
+            table.sort(names, function(a, b) return tostring(a) < tostring(b) end)
+            for _, name in ipairs(names) do
+                if F.ForceRebuildLayout then pcall(F.ForceRebuildLayout, name) end
+            end
+        end
+        if F.EnsureLayout then pcall(F.EnsureLayout, "default") end
+        structural = CountStructuralIssues()
+        rebuildPasses = 1
+    end
+
+    if structural and structural > 0 then
+        CellDB["layouts"] = nil
+        pcall(F.RepairProfile)
+        structural = CountStructuralIssues()
+        rebuildPasses = 2
+    end
+
+    -- 4.5) 把抢救回来的自定义指示器放回重建后的布局。必须在所有整份重建之后做，
+    --      否则 ForceRebuildLayout / 清空 layouts 又会把它们丢掉。自定义指示器不算
+    --      结构性问题，放回不会让刚灭掉的叹号复燃。
+    local restored = RestoreCustomIndicators(rescued)
+
+    -- 4.6) 把 Healers 增益补到当前版本权威清单（含圣光守望 / 道标 / 各职业 HoTs）。
+    --      必须在 Restore 之后做：放回的 Healers 带着存档里的旧 auras，这里才覆盖。
+    local healersAurasAdded, healersCreated = CompleteHealersAuras()
+
+    if type(CellDB["profileReset"]) == "table" then
+        CellDB["profileReset"]["structural"] = structural
+        CellDB["profileReset"]["rebuildPasses"] = rebuildPasses
+        CellDB["profileReset"]["customIndicatorsRestored"] = restored
+        CellDB["profileReset"]["healersAurasAdded"] = healersAurasAdded
+        CellDB["profileReset"]["healersCreated"] = healersCreated
+    end
+
+    -- 5) 徽章 / 列表立刻按新存档重算，不用等 reload（战斗里也能重画，纯本地数据）
+    if Cell.Fire then pcall(Cell.Fire, "UpdateCompatibilityReport") end
+    if F.UpdateCompatibilityTabWarnings then pcall(F.UpdateCompatibilityTabWarnings) end
+    if F.ReloadIndicatorList then pcall(F.ReloadIndicatorList) end
+
+    if structural and structural > 0 then
+        F.Print("|cffff6b6bCell|r " .. string.format(
+            L["Settings were reset, but %d compatibility issue(s) remain. Type /cell diag for details."],
+            structural))
+    else
+        F.Print("|cffFFAA00Cell|r " .. (L["Settings have been reset to defaults and the compatibility check is clean."]
+            or "Settings have been reset to defaults and the compatibility check is clean."))
+    end
+    return true, structural
+end
+
+--! 老插件（URF / CellForever）存档的入口提示。
+--! 静默迁移能保住数据，但老存档的布局名、指示器结构本来就是另一套，迁移完设置页
+--! 经常是空的，玩家只会觉得插件坏了。首次登录先问一句：确认后走带备份的
+--! F.ResetProfile（先抢救自建指示器，再按默认重建），完成立即自动 reload ——
+--! 下次进来拿到的就是一份干净的当前版存档。只问一次，拒绝后不再纠缠。
+--! 本会话是否已经接管过「老存档修复」提示。
+--! PLAYER_ENTERING_WORLD 一次登录会来好几次（进世界、区域加载完成各一次），
+--! 只靠存档上的持久标记挡不住第二次：第一次弹框并落标记之后，第二次就返回 false
+--! 继续往下走，把 Healers 补法术框也弹出来 —— 两个窗口叠在一起，玩家不知道点哪个。
+local legacyPromptTaken = false
+
+--! 「这份存档还在等玩家决定要不要修」：本会话已接管、或存档标记了 legacyMigrated 且还没问过。
+--! 更新记录 / 补法术提示都要先问它，老存档这一登录只允许有「修复」一个框。
+function F.IsLegacyProfilePending()
+    if legacyPromptTaken then return true end
+    if type(CellDB) ~= "table" then return false end
+    local compat = CellDB["compatibility"]
+    if type(compat) ~= "table" then return false end
+    return (compat["legacyMigrated"] and not compat["legacyResetPrompted"]) and true or false
+end
+
+function F.PromptLegacyProfileReset()
+    if legacyPromptTaken then return true end
+    if not F.IsLegacyProfilePending() then return false end
+    local compat = GetCompatibilityDB()
+    if type(compat) ~= "table" then return false end
+    --! 战斗中不弹：重置要动布局，重载会把玩家从战斗里踢出去。
+    if InCombatLockdown and InCombatLockdown() then return false end
+    if type(Cell.CreateConfirmPopup) ~= "function" then return false end
+
+    -- 本会话接管：PEW 第二次进来也继续算"待处理"，免得把补法术框也弹了。
+    --! 持久标记挪到玩家真的点了按钮时才落（见下面两个回调）—— 弹窗没弹出来、
+    --! 或者玩家直接退了游戏，下次登录还要再问一次，不能白烧掉这次机会。
+    legacyPromptTaken = true
+    --! 老存档不是"全新安装"：老分支的存档里常残留 firstRun = true（玩家的 vB0.2 就是），
+    --! 不清掉的话 F.FirstRun() 会在 PEW 里抢先弹"补法术"框，两秒后修复框再弹在同一个
+    --! 位置，玩家看到的就是两个框叠死、点哪个都不知道。
+    if CellDB["firstRun"] then CellDB["firstRun"] = false end
+
+    --! 延迟 2 秒再弹：PLAYER_ENTERING_WORLD 这一帧 Cell 的锚点框和弹窗模板都还没就绪，
+    --! 上一版就是因为这个竞争，首次登录弹不出来、要 /reload 才弹。
+    C_Timer.After(2, function()
+        if type(CellDB) ~= "table" then return end
+        local parent = (Cell.frames and Cell.frames.anchorFrame) or _G.UIParent
+        if not parent then return end
+
+        local text = L["Your save comes from the old CellForever / URF Forever add-on, so the settings pages may look empty."]
+            .. "\n\n" .. L["Repair it now? Cell backs up the current save first, rebuilds layouts and indicators with defaults, keeps your custom indicators (such as Healers), and reloads the UI automatically afterwards."]
+
+        local popup = Cell.CreateConfirmPopup(parent, 330, text,
+            function() -- 是：带备份重建 + 自动重载
+                if type(CellDB) == "table" then
+                    local c = GetCompatibilityDB()
+                    if type(c) == "table" then c["legacyResetPrompted"] = true end
+                end
+                local ok = F.ResetProfile and F.ResetProfile({["desc"] = L["Auto backup before settings reset"]})
+                if not ok then
+                    F.Print("|cffff6b6bCell|r " .. L["The save could not be repaired automatically. Type /cell diag for details."])
+                    return
+                end
+                F.Print("|cffFFAA00Cell|r " .. L["Save repaired. Reloading the UI..."])
+                ReloadUI()
+            end,
+            function() -- 否：保留静默迁移的结果
+                local c = GetCompatibilityDB()
+                if type(c) == "table" then c["legacyResetPrompted"] = true end
+                F.Print("|cffFFAA00Cell|r " .. L["Current save kept. You can repair it later with Reset in Options > About."])
+            end,
+            nil, nil, nil, "legacyProfileReset")
+        if popup and popup.SetPoint then pcall(popup.SetPoint, popup, "TOPLEFT") end
+    end)
+    return true
+end
+
+---------------------------------------------------------------------------
+-- last-resort rebuild + diagnostics
+---------------------------------------------------------------------------
+-- 把某个布局整个按默认值重建。只用在"存档坏到指示器列表一行都画不出来"的情况：
+-- 那种数据本来就没有可用内容，白板比丢布局更糟。旧表留一份在 CellDB.brokenLayouts
+-- （只用于事后取证，任何读取路径都不碰它）。
+function F.ForceRebuildLayout(layoutName)
+    if type(CellDB) ~= "table" then return false end
+    if type(Cell.defaults) ~= "table" or type(Cell.defaults.layout) ~= "table" then return false end
+
+    local name = layoutName or "default"
+    if type(CellDB["layouts"]) ~= "table" then CellDB["layouts"] = {} end
+
+    local old = CellDB["layouts"][name]
+    if type(old) == "table" then
+        CellDB["brokenLayouts"] = CellDB["brokenLayouts"] or {}
+        CellDB["brokenLayouts"][name] = old -- 只留最近一次，别让存档无限膨胀
+    end
+
+    local fresh = F.Copy(Cell.defaults.layout)
+    if type(old) == "table" and old["syncWith"] then fresh["syncWith"] = old["syncWith"] end
+    CellDB["layouts"][name] = fresh
+
+    if Cell.vars and Cell.vars.currentLayout == name then
+        Cell.vars.currentLayoutTable = fresh
+    end
+
+    F.Debug("|cffFFAA00ForceRebuildLayout:|r", name)
+    F.Print("|cffff6b6bCell|r " .. string.format(
+        L["Layout '%s' was damaged beyond repair and has been rebuilt with default indicators."], tostring(name)))
+    return true
+end
+
+-- /cell diag：一次性把"指示器列表空白 / 叹号"需要的全部证据打出来。
+-- 之前两轮反馈都只能看到"空"和"叹号"，猜了两轮，所以这次让面板本身说话。
+function F.DiagDump()
+    local function P(...) F.Print("|cff7fd1ff[Diag]|r", ...) end
+
+    P("Cell", tostring(Cell.version), "| 存档版本", tostring(CellDB and CellDB["revise"]), "| 界面", tostring(Cell.isRetail and "retail" or "classic"))
+
+    local layouts = CellDB and CellDB["layouts"]
+    if type(layouts) ~= "table" then
+        P("layouts 不存在或不是 table：", type(layouts))
+    else
+        local names = {}
+        for name in pairs(layouts) do names[#names + 1] = tostring(name) end
+        table.sort(names)
+        local parts = {}
+        for _, name in ipairs(names) do
+            local layout = layouts[name]
+            local count = "?"
+            if type(layout) == "table" and type(layout["indicators"]) == "table" then
+                local c = 0
+                for _ in pairs(layout["indicators"]) do c = c + 1 end
+                count = tostring(c)
+            end
+            parts[#parts + 1] = name .. "(" .. count .. ")"
+        end
+        P("布局数", tostring(#names), ":", table.concat(parts, " "))
+    end
+
+    local current = Cell.vars and Cell.vars.currentLayout
+    local currentTable = CellDB and CellDB["layouts"] and CellDB["layouts"][current]
+    P("当前布局", tostring(current), "| 表存在", tostring(type(currentTable) == "table"),
+        "| vars 指向同一个表", tostring(currentTable ~= nil and Cell.vars.currentLayoutTable == currentTable))
+
+    --! 「列表空」的最常见真因就在这一行：自动切换指向一个不存在的布局名 ⇒
+    --! currentLayoutTable == nil ⇒ 列表和设置面板一起空，而且不报错。
+    do
+        local autoSwitch = CellDB and CellDB["layoutAutoSwitch"]
+        local roleTable = type(autoSwitch) == "table" and type(autoSwitch["role"]) == "table"
+            and autoSwitch["role"][Cell.vars.playerSpecRole] or nil
+        local groupType = Cell.vars and Cell.vars.layoutGroupType
+        local target = (type(roleTable) == "table" and groupType) and roleTable[groupType] or nil
+        P("自动切换", tostring(Cell.vars and Cell.vars.layoutAutoSwitchBy), "| 分组", tostring(groupType),
+            "| 目标", tostring(target), "| 目标布局存在",
+            tostring(type(target) == "string" and type((CellDB["layouts"] or {})[target]) == "table"))
+        local missing = {}
+        for _, roleName in ipairs({"TANK", "HEALER", "DAMAGER"}) do
+            local map = type(autoSwitch) == "table" and type(autoSwitch["role"]) == "table" and autoSwitch["role"][roleName]
+            if type(map) ~= "table" then
+                missing[#missing + 1] = roleName .. "=无"
+            else
+                for name in pairs(Cell.defaults.layoutAutoSwitch or {}) do
+                    if map[name] == nil then missing[#missing + 1] = roleName .. "." .. name .. "=缺" end
+                end
+            end
+        end
+        P("自动切换缺口", #missing == 0 and "无" or table.concat(missing, " "))
+    end
+
+    local profileRepair = CellDB and CellDB["profileRepair"]
+    if type(profileRepair) == "table" then
+        P("上次补默认值", tostring(profileRepair["time"]), "|", tostring(profileRepair["version"]),
+            "| 补了", tostring(profileRepair["filled"]), "个键 | 重建布局:",
+            table.concat(profileRepair["rebuilt"] or {}, ","))
+    else
+        P("上次补默认值：无记录")
+    end
+
+    local repair = CellDB and CellDB["layoutRepair"]
+    if type(repair) == "table" then
+        P("上次修复", tostring(repair["time"]), "| dropped", tostring(#(repair["dropped"] or {})),
+            "reindexed", tostring(#(repair["reindexed"] or {})), "rebuilt", tostring(#(repair["rebuilt"] or {})))
+        for _, name in ipairs(repair["dropped"] or {}) do P("  丢弃:", tostring(name)) end
+    else
+        P("上次修复：无记录")
+    end
+
+    -- 扫一遍所有布局里"画不出来"的条目
+    local bad, checked = {}, 0
+    for name, layout in pairs(layouts or {}) do
+        if type(layout) == "table" and type(layout["indicators"]) == "table" then
+            for index, entry in pairs(layout["indicators"]) do
+                checked = checked + 1
+                if type(entry) ~= "table" then
+                    bad[#bad + 1] = ("%s[%s] 不是 table (%s)"):format(tostring(name), tostring(index), type(entry))
+                elseif type(entry["name"]) ~= "string" or entry["name"] == "" then
+                    bad[#bad + 1] = ("%s[%s] name 为空 (indicatorName=%s, type=%s)"):format(
+                        tostring(name), tostring(index), tostring(entry["indicatorName"]), tostring(entry["type"]))
+                elseif entry["type"] == "built-in" and not (Cell.defaults.indicatorIndices or {})[entry["indicatorName"]] then
+                    bad[#bad + 1] = ("%s[%s] 不认识的内置指示器 %s"):format(
+                        tostring(name), tostring(index), tostring(entry["indicatorName"]))
+                end
+            end
+        end
+    end
+    P("扫描条目", tostring(checked), "| 可疑", tostring(#bad))
+    for i = 1, math.min(#bad, 8) do P("  可疑:", bad[i]) end
+
+    local report = F.GetCompatibilityReport and F.GetCompatibilityReport()
+    if report then
+        P("兼容性：结构性", tostring(report.structuralIssueCount or 0), "| 全部", tostring(report.issueCount or 0))
+        for line in string.gmatch(report.text or "", "[^\n]+") do
+            P("  ", line)
+        end
+    end
+
+    local lastError = Cell.vars and Cell.vars.lastError
+    if type(lastError) == "table" then
+        P("最后一条报错", tostring(lastError["time"] or ""), ":", tostring(lastError["msg"] or ""))
+    else
+        P("最后一条报错：无")
+    end
+
+    --! 指示器页签自己记的失败原因（构建面板抛错 / 列表画不出来）。玩家截图只有
+    --! "两个空白"，这一行就是唯一能说清楚是哪一步断了的证据。
+    P("指示器页签最后失败:", tostring(Cell.vars and Cell.vars.lastIndicatorListError or "无"))
 end

@@ -145,6 +145,18 @@ local function JoinFilter(...)
     return table.concat(t, "|")
 end
 
+--! 战场/竞技场判定（虚弱灵魂专用）。
+--! 刚进图的瞬间 IsInInstance 可能还是上一张图的值，所以实时值不成立时再退回
+--! Cell.vars.instanceType —— Core 在 PLAYER_ENTERING_WORLD 之后还会复检约 2 秒。
+local function InPvPInstance()
+    local ok, _, iType = pcall(IsInInstance)
+    if ok and (iType == "pvp" or iType == "arena") then
+        return true
+    end
+    local t = Cell.vars and Cell.vars.instanceType
+    return t == "pvp" or t == "arena"
+end
+
 local TRACKED = {
     "crowdControls",
     "raidDebuffs",
@@ -154,6 +166,7 @@ local TRACKED = {
     "offensiveCooldowns",
     "externalCooldowns",
     "allCooldowns",
+    "weakenedSoul",
 }
 
 local TRACKED_SET = {}
@@ -182,6 +195,10 @@ local COOLDOWN_AURAS = {
 }
 
 local function UseEngineCooldownAuras()
+    -- Midnight 模式（含无限服）里 Lua 侧光环扫描被 F.IsLiveAuraScanBlocked 整条关掉，
+    -- 脱战也没有 legacy 可以退回。原来按 UnitAffectingCombat 切换引擎/老路，结果是
+    -- 「战斗中显示、脱战消失」（玩家 11-30 实测：渐隐术脱战不出图标，缓存增益数恒为 0）。
+    if Cell.isMidnight then return true end
     return UnitAffectingCombat("player")
 end
 
@@ -497,9 +514,22 @@ local function BuildHighlightDebuffGroups(cfg, cand)
 
                 extra = extra or {}
                 for k, v in pairs(activeCand) do extra[k] = v end
+                --! Aura 去重有两条通道：token 类把 "!TOKEN" 写进 negTokens（只被后续
+                --! token 组的 filter 读取），cand 类把 negation 写进 negCand（只被后续
+                --! cand 组的 candidateFilters 读取）。两套通道以前互不交叉，所以一旦
+                --! 排列是"先 token 后 cand"（如 控制→Boss光环、控制→角色光环），
+                --! 前面的 !CROWD_CONTROL 就没传给后面的 cand 组 —— 一个既是控制又是
+                --! Boss 光环的减益会被两组同时匹配，在框体上画成两个图标。
+                --! 这里把 negTokens 也并进 cand 组的 filter，让去重跨通道生效。
+                local filter = "HARMFUL"
+                if #negTokens > 0 then
+                    local parts = {"HARMFUL"}
+                    for n = 1, #negTokens do parts[#parts + 1] = negTokens[n] end
+                    filter = table.concat(parts, "|")
+                end
                 groups[#groups + 1] = {
                     key = "hd_" .. class.key,
-                    filter = "HARMFUL",
+                    filter = filter,
                     candidateFilters = cand(extra),
                     maxFrameCount = cfg.num or 3,
                 }
@@ -551,16 +581,33 @@ local function BuildGroupsForIndicator(indicatorName, cfg)
         if not next(c) then return nil end
         return c
     end
+    --! 60 分钟硬闸门（22 版起）：所有**减益**分组一律不显示时长 ≥ 60 分钟的减益，
+    --! 不再依赖「不显示长时减益」勾选（那个勾选仍保留、只是被闸门涵盖）。
+    --! 取 min(已有 maxDuration, 3599)：虚弱灵魂的 16 秒上限等既有过滤不受影响。
+    --! 候选过滤为空时也要兢出 {maxDuration=3599}：控制/驱散这类本来不带
+    --! candidateFilters 的分组，不兢就会把 60 分钟以上的减益放进来。
+    --! 冷却类（HELPFUL）与 Healers（HoTs）不走这个闸门。
+    local function ApplyLongDebuffGate(c)
+        if not c then
+            return { maxDuration = 3599 }
+        end
+        if not c.maxDuration or c.maxDuration > 3599 then
+            c.maxDuration = 3599
+        end
+        return c
+    end
 
     if indicatorName == "crowdControls" then
         groups[#groups + 1] = {
             key = "cc",
             filter = JoinFilter("HARMFUL", "CROWD_CONTROL"),
-            candidateFilters = cand(),
+            candidateFilters = ApplyLongDebuffGate(cand()),
             maxFrameCount = cfg.num or 3,
         }
     elseif indicatorName == "raidDebuffs" or cfg.type == "highlightDebuffs" then
-        local hdGroups = BuildHighlightDebuffGroups(cfg, cand)
+        local hdGroups = BuildHighlightDebuffGroups(cfg, function(extra)
+            return ApplyLongDebuffGate(cand(extra))
+        end)
         for i = 1, #hdGroups do
             groups[#groups + 1] = hdGroups[i]
         end
@@ -606,8 +653,32 @@ local function BuildGroupsForIndicator(indicatorName, cfg)
         groups[#groups + 1] = {
             key = "deb",
             filter = filter,
-            candidateFilters = cand(extra),
+            candidateFilters = ApplyLongDebuffGate(cand(extra)),
             maxFrameCount = cfg.num or 3,
+        }
+    elseif indicatorName == "weakenedSoul" then
+        --! 虚弱灵魂（无限服内置指示器）——纯引擎过滤，Lua 一个光环字段都不读。
+        --! 战斗中 spellId / duration 都是 secret，Lua 侧读不到；candidateFilters 的比较
+        --! 发生在引擎内部，所以这套过滤在战斗里照样成立（11-25 实测：maxDuration=16
+        --! 挡掉 30 秒以上的圣骑士自律，15 秒的虚弱灵魂照常通过）。
+        --! ⭐ 两个来源档的准确语义（Ellesmere 源码注释背书，两处独立写法一致）：
+        --!   · candidateFilters.isFromPlayerOrPlayerPet = true ⇒「**任何玩家或其宠物**施放」，
+        --!     ⛔ 不是「我」。所以副本怪 / 首领套上去的减益在引擎侧就被挡掉了。
+        --!   · 过滤令牌 "PLAYER" ⇒ 只有「我」自己施放。
+        --!   （玩家 11-28 追问后更正：之前「任何人」两样都没带 = 不限来源，怪会漏进来。）
+        --!   因此「任何人」= 只带布尔；「我」= 布尔 + PLAYER 令牌（两者与逻辑，结果=只有我）。
+        --! 战场 / 竞技场强制按「我」：敌方玩家也是玩家，那个布尔挡不掉他们；引擎没有任何
+        --! 「施法者是否友方」的判定项，12.x 也读不到施法者 ⇒ 只能退回只看自己。
+        --! ⚠ maxDuration 只有上限、没有下限：15 秒的虚弱灵魂通过，比 14 秒更短的法术也会
+        --! 漏进来。它们显示的是自己的图标，不会被误认为虚弱灵魂（玩家 11-28 定）。
+        local sourceMe = (cfg.source ~= "any") or InPvPInstance()
+        --! 布尔两档都要（它管「怪不算」）；PLAYER 令牌只加在「我」档（它管「只算我」）。
+        local wsCand = { maxDuration = 16, isFromPlayerOrPlayerPet = true }
+        groups[#groups + 1] = {
+            key = "ws",
+            filter = sourceMe and JoinFilter("HARMFUL", "PLAYER") or "HARMFUL",
+            candidateFilters = ApplyLongDebuffGate(cand(wsCand)),
+            maxFrameCount = 1,
         }
     elseif indicatorName == "dispels" then
         local filters = cfg.filters or {}
@@ -622,7 +693,7 @@ local function BuildGroupsForIndicator(indicatorName, cfg)
                 groups[#groups + 1] = {
                     key = "dis_" .. string.lower(token),
                     filter = filter,
-                    candidateFilters = cand({ includeDispelTypes = { [token] = true } }),
+                    candidateFilters = ApplyLongDebuffGate(cand({ includeDispelTypes = { [token] = true } })),
                     maxFrameCount = 1,
                     dispelToken = token,
                 }
@@ -1237,6 +1308,12 @@ local function MakeParkKey(indicatorName, cfg)
         groupSig = "ext"
     elseif indicatorName == "allCooldowns" then
         groupSig = "allcd"
+    elseif indicatorName == "weakenedSoul" then
+        --! 来源 + 「是不是战场」都进签名：改来源、进出战场都必须重建容器。
+        --! 少了这一段，park key 不变 ⇒ 复用旧容器和旧 candidateFilters，
+        --! 表现就是「设置改了没反应」「进了战场还是按任何人过滤」。
+        groupSig = "ws:" .. ((cfg and cfg.source == "any") and "any" or "me")
+            .. ":" .. (InPvPInstance() and "1" or "0")
     end
     return F.AuraParkKey(
         indicatorName,
@@ -1326,6 +1403,11 @@ local function AnchorContainer(container, unitButton, cfg, indicatorName)
     local num = cfg.num or 3
     if indicatorName == "dispels" then
         num = 5
+    end
+    --! 虚弱灵魂永远只有一个图标。老存档里没有 num 字段，不硬钉成 1 的话容器会按
+    --! 默认 3 格算宽度（3×15），图标被流式布局推到左边，看起来就"飘"了。
+    if indicatorName == "weakenedSoul" then
+        num = 1
     end
     local numPerLine = cfg.numPerLine or num
     local pos = cfg.position or { "TOPRIGHT", "button", "TOPRIGHT", 0, 0 }
@@ -1835,8 +1917,60 @@ end
 -- group's next genuine aura event. Hide()+Show() crosses into the container's own
 -- secure-side OnShow, which runs UpdateAllAuras from inside the privileged partition and
 -- forces a real reparse. Both operations are combat-illegal, so this must only run OOC.
+--! 「一次性开销平摊到多帧」：这一步在进组切档时要销毁并重建每个按钮的 debuffs/dispels
+--! 容器，原来一次遍历把当前组所有按钮全做完（实测约 200ms，整帧卡死）。
+--! 这里只把「遍历按钮」拆成每帧一个，单个按钮内部的操作顺序一字未改。
+--! 写法参照同文件 I.RefreshAllCombatAuraDisplays 的分帧队列。
+local bounceRunning, bouncePending = false, false
+
+-- 单个按钮的全部处理逻辑（原样搬出，行为与改动前完全一致）
+local function RefreshOneCombatAuraButton(b, debuffsCfg, dispelsCfg)
+    if debuffsCfg then
+        local map = stateByButton[b]
+        local st = map and map["debuffs"]
+        if st and st.container then
+            DestroyContainer(st)
+        end
+        if EnsureIndicatorContainer(b, "debuffs", debuffsCfg, true) then
+            DriveContainer(b, "debuffs", debuffsCfg, true)
+        end
+    end
+
+    if dispelsCfg then
+        local map = stateByButton[b]
+        local st = map and map["dispels"]
+        if st and st.container then
+            DestroyContainer(st)
+        end
+        if EnsureIndicatorContainer(b, "dispels", dispelsCfg, true) then
+            DriveContainer(b, "dispels", dispelsCfg, true)
+        end
+    end
+
+    SyncButton(b, true)
+    local map = stateByButton[b]
+    if map then
+        for name, st in pairs(map) do
+            if name ~= "debuffs" and name ~= "dispels" and st.container and st.container:IsShown() then
+                pcall(function() st.container:Hide(); st.container:Show() end)
+            end
+            -- Belt-and-suspenders for every tracked indicator, "debuffs" included:
+            -- whatever ended up in st.buttons above (old, carried-over, or freshly
+            -- redispensed by the Hide/Show bounce or UpdateAllAuras) gets its size
+            -- forced to the current config directly. See ResizeTrackedButtons.
+            ResizeTrackedButtons(st, cachedLayouts and cachedLayouts[name])
+        end
+    end
+end
+
 local function RefreshAndBounceCombatAuraDisplays()
     if InCombatLockdown() then return end
+    if bounceRunning then
+        --! 分帧处理中又收到请求（层码那种连续进队退队）：等这一轮跑完再来一轮，
+        --! 用那时的配置和名单重来一次。两轮交错会把同一个容器反复销毁重建，反而更慢。
+        bouncePending = true
+        return
+    end
     InvalidateCombatSpellMaps()
     RefreshCachedLayouts()
     local debuffsCfg = cachedLayouts and cachedLayouts["debuffs"]
@@ -1847,44 +1981,51 @@ local function RefreshAndBounceCombatAuraDisplays()
     -- already-used buttons stuck showing whatever mode was in effect the first time they were
     -- used, until a full UI reload. Force a fresh container (and fresh buttons) instead.
     local dispelsCfg = cachedLayouts and cachedLayouts["dispels"]
+
+    local queue, queued = {}, {}
     F.IterateAllUnitButtons(function(b)
-        if debuffsCfg then
-            local map = stateByButton[b]
-            local st = map and map["debuffs"]
-            if st and st.container then
-                DestroyContainer(st)
-            end
-            if EnsureIndicatorContainer(b, "debuffs", debuffsCfg, true) then
-                DriveContainer(b, "debuffs", debuffsCfg, true)
-            end
-        end
-
-        if dispelsCfg then
-            local map = stateByButton[b]
-            local st = map and map["dispels"]
-            if st and st.container then
-                DestroyContainer(st)
-            end
-            if EnsureIndicatorContainer(b, "dispels", dispelsCfg, true) then
-                DriveContainer(b, "dispels", dispelsCfg, true)
-            end
-        end
-
-        SyncButton(b, true)
-        local map = stateByButton[b]
-        if map then
-            for name, st in pairs(map) do
-                if name ~= "debuffs" and name ~= "dispels" and st.container and st.container:IsShown() then
-                    pcall(function() st.container:Hide(); st.container:Show() end)
-                end
-                -- Belt-and-suspenders for every tracked indicator, "debuffs" included:
-                -- whatever ended up in st.buttons above (old, carried-over, or freshly
-                -- redispensed by the Hide/Show bounce or UpdateAllAuras) gets its size
-                -- forced to the current config directly. See ResizeTrackedButtons.
-                ResizeTrackedButtons(st, cachedLayouts and cachedLayouts[name])
-            end
+        if b and not queued[b] then
+            queued[b] = true
+            queue[#queue + 1] = b
         end
     end, true)
+    if #queue == 0 then return end
+
+    bounceRunning = true
+    local idx = 1
+    local function step()
+        if InCombatLockdown() then
+            --! 处理到一半进了战斗：剩下的交给已有的脱战补跑通道（needsCombatCatchup），
+            --! 不在战斗里硬做（这些操作本来就是战斗非法）。
+            bounceRunning = false
+            bouncePending = false
+            needsCombatCatchup = true
+            return
+        end
+
+        local b = queue[idx]
+        idx = idx + 1
+        if b then
+            local ok, err = pcall(RefreshOneCombatAuraButton, b, debuffsCfg, dispelsCfg)
+            if not ok then
+                --! 与原来一致：错误照旧抛出去（不静默吞掉），先把分帧状态复位，下次仍能刷新。
+                bounceRunning = false
+                bouncePending = false
+                error(err, 0)
+            end
+        end
+
+        if idx <= #queue then
+            C_Timer.After(0, step)
+        else
+            bounceRunning = false
+            if bouncePending then
+                bouncePending = false
+                RefreshAndBounceCombatAuraDisplays()
+            end
+        end
+    end
+    step()
 end
 
 function I.ShouldSkipLegacyCombatAura(indicatorName, unitButton)
@@ -2022,7 +2163,14 @@ if SUPPORTED then
         C_Timer.After(0, RefreshAndBounceCombatAuraDisplays)
     end)
 
-    Cell.RegisterCallback("UpdateLayout", "CombatAuraDisplay_UpdateLayout", function()
+    --! 同布局名的切档不重扫：整套光环容器全量刷新很贵，而布局名没变时重扫结果一样。
+    --! 玩家改布局、登录、导入时 Fire 不带 reason，照旧全量刷新。
+    local combatAuraAppliedLayout
+    Cell.RegisterCallback("UpdateLayout", "CombatAuraDisplay_UpdateLayout", function(layout, which, reason)
+        if not which and reason == "switch" and combatAuraAppliedLayout == layout then
+            return
+        end
+        if not which then combatAuraAppliedLayout = layout end
         InvalidateCombatSpellMaps()
         C_Timer.After(0, I.RefreshAllCombatAuraDisplays)
     end)

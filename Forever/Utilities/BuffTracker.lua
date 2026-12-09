@@ -57,7 +57,9 @@ if Cell.isForever then
             icon = 135987,
             order = 1,
             provider = {
-                PRIEST = {id = 1243, level = 4}, -- Power Word: Fortitude (Vanilla rank 1)
+                -- 11-29: the group version (Prayer of Fortitude) is a DIFFERENT spell name, so matching
+                -- rank 1 alone makes a raid-wide Prayer read as "everyone missing Stamina".
+                PRIEST = {id = {1243, 21562, 21564}, level = 4}, -- PW:F rank 1 / Prayer of Fortitude rank 1-2
             }
         },
         stats = {
@@ -65,7 +67,8 @@ if Cell.isForever then
             icon = 136078,
             order = 2,
             provider = {
-                DRUID = {id = 1126, level = 4}, -- Mark of the Wild (Vanilla rank 1, learned at 4, not Retail's 8/9)
+                -- 11-29: same for Gift of the Wild (group version, different name).
+                DRUID = {id = {1126, 21849, 21850}, level = 4}, -- MotW rank 1 / Gift of the Wild rank 1-2
             }
         },
         intellect = {

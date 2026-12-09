@@ -89,12 +89,19 @@ end
 local function SoloFrame_UpdateLayout(layout, which)
     -- visibility
     if Cell.isRetail then
-        if Cell.vars.groupType ~= "solo" or Cell.vars.isHidden then
-            UnregisterAttributeDriver(soloFrame, "state-visibility")
-            soloFrame:Hide()
+        --! 与 PartyFrame/RaidFrame 同理：可见性走引擎条件驱动，退组/进组瞬间即时切换；
+        --! 内容战斗中早退、脱战由延迟补跑统一刷新，也不再按 groupType 跳过铺设。
+        local autoSwitch = Cell.vars.layoutAutoSwitch
+        local soloLayoutHidden = type(autoSwitch) == "table" and autoSwitch["solo"] == "hide"
+        if Cell.vars.isHidden or soloLayoutHidden then
+            RegisterAttributeDriver(soloFrame, "state-visibility", "hide")
             return
-        else
-            RegisterAttributeDriver(soloFrame, "state-visibility", "[@raid1,exists] hide;[@party1,exists] hide;[group] hide;show")
+        end
+
+        RegisterAttributeDriver(soloFrame, "state-visibility", "[@raid1,exists] hide;[@party1,exists] hide;[group] hide;show")
+
+        if InCombatLockdown() then
+            return
         end
     else
         -- Classic: retired in favor of PartyFrame's showSolo (see PartyFrame.lua) -- kept hidden
@@ -116,7 +123,24 @@ local function SoloFrame_UpdateLayout(layout, which)
         end
     end
 end
-Cell.RegisterCallback("UpdateLayout", "SoloFrame_UpdateLayout", SoloFrame_UpdateLayout)
+--! 幂等缓存：单人框体已经按这个布局名铺过就直接跳过（reason 由 F.UpdateLayout 传 "switch"）。
+--! 缓存只在「脱战 + 正常返回」后写入：战斗中这里只会注册可见性驱动，内容没铺，
+--! 不能记成已铺，否则脱战补跑会被跳过，外观就停在上一个布局上了。
+local soloFrameAppliedLayout
+Cell.RegisterCallback("UpdateLayout", "SoloFrame_UpdateLayout", function(layout, which, reason)
+    local inCombat = InCombatLockdown()
+    if not which and not inCombat and reason == "switch" and Cell.loaded
+        and layout == soloFrameAppliedLayout then
+        return
+    end
+    local ok, err = pcall(SoloFrame_UpdateLayout, layout, which)
+    if not ok then
+        error(err, 0)
+    end
+    if not which and not inCombat and Cell.loaded then
+        soloFrameAppliedLayout = layout
+    end
+end)
 
 -- local function SoloFrame_UpdateVisibility(which)
 --     F.Debug("|cffff7fffUpdateVisibility:|r "..(which or "all"))

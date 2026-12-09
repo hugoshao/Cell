@@ -681,6 +681,17 @@ function I.CreateDebuffs(parent)
     debuffs._SetPoint = debuffs.SetPoint
     debuffs.SetPoint = Debuffs_SetPoint
     debuffs.SetOrientation = Debuffs_SetOrientation
+    --! 通用指示器更新循环（RaidFrames/UnitButton.lua 的 HandleIndicators）会按配置逐项调
+    --! SetSpacing / SetNumPerLine / SetFormat / SetTextWidth / SetAnchor，而 DebuffParent 只实现
+    --! 了 SetSize / SetPoint / SetOrientation / SetFont。老存档的 debuffs 配置里带 spacing 等字段，
+    --! 于是每个单位每次刷新都在 SetSpacing 处抛 "attempt to call a nil value"，一屏 75 个按钮就是
+    --! 75 条错误，并且把该单位后面的 debuff 更新整段中断。debuffs 的间距由 SetSize 决定，
+    --! 这几个只把值记下来，不参与排布。
+    debuffs.SetSpacing = function(self, spacing) self.spacing = spacing end
+    debuffs.SetNumPerLine = function(self, numPerLine) self.numPerLine = numPerLine end
+    debuffs.SetFormat = function(self, format) self.format = format end
+    debuffs.SetTextWidth = function(self, textWidth) self.textWidth = textWidth end
+    debuffs.SetAnchor = function(self, anchor) self.anchor = anchor end
 
     debuffs.ShowDuration = I.Cooldowns_ShowDuration
     debuffs.ShowAnimation = I.Cooldowns_ShowAnimation

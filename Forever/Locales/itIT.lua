@@ -141,6 +141,8 @@ L["Cast By"] = "Lanciato da"
 --[[Translation missing --]]
 --[[ L["cast Outer spell"] = ""--]]
 L["castByMe"] = "Mostra solo buff lanciati da me"
+L["playerCastDebuff"] = "Mostra anche in combattimento"
+L["playerCastDebuffTip"] = "In combattimento il client non fornisce più i dati delle aure agli addon, quindi questo indicatore usa il registro di combattimento: corrisponde esattamente agli ID incantesimo della lista (lista vuota = Anima indebolita, 6788), da qualsiasi fonte e da qualsiasi sacerdote. Gli altri debuff (giocatori nemici, Interdizione di un paladino) non compaiono. I bersagli fuori portata del registro possono mancare."
 --[[Translation missing --]]
 --[[ L["Casts"] = ""--]]
 --[[Translation missing --]]
@@ -1200,7 +1202,6 @@ L["You can't do that while in combat."] = "Non puoi farlo durante il combattimen
 L["You don't have permission to do this"] = "Non hai il permesso di farlo"
 L["raidStyleSwitchChatMsg"] = "I riquadri di gruppo tradizionali causano noti errori di Blizzard (taint). Cell è passato automaticamente ai riquadri in stile raid per evitare ciò. È necessario un reload dell'interfaccia perché la modifica abbia effetto."
 L["raidStyleSwitchPopupText"] = "I riquadri di gruppo tradizionali causano noti errori di Blizzard.\n\nCell è passato automaticamente ai riquadri in stile raid per evitare ciò.\n\nÈ necessario un reload dell'interfaccia perché la modifica abbia effetto.\n "
-L["raidStyleSwitchFailedMsg"] = "Impossibile passare automaticamente i riquadri di gruppo di Blizzard allo stile raid (%s). Per evitare errori Lua: Esc > Modalità modifica > Riquadri di gruppo > attiva lo stile raid, poi /reload."
 L["bossDebuffsTabNotice"] = "Le liste personalizzate di Debuff da Raid non funzionano più su Retail (12.1+)\n\nBlizzard nasconde molti ID incantesimo delle aure da combattimento sui riquadri di gruppo e raid, quindi gli addon non possono più filtrare in modo affidabile in base alla tua lista di attivazione/disattivazione.\n\nCosa è cambiato:\n• Il vecchio indicatore \"Debuff da Raid\" ora si chiama \"Highlight Debuffs\".\n• Mostra le aure dannose che corrispondono alle classi di filtro selezionate qui sotto (flag forniti da Blizzard, es. isBossAura).\n• Tutto il resto rimane nell'indicatore Debuff normale.\n\nLa lista incantesimi, le caselle di controllo e l'ordine in questa scheda non hanno più effetto sui riquadri Retail. Classic e MoP restano invariati."
 L["nonPlayerAurasTip"] = "Nasconde gli effetti residui della Furia come Esaurimento, Saziato, Clemenza e Distorsione Temporale, oltre all'Armatura Diabolica. I debuff da incontro restano visibili."
 L["debuffTooltipMouseoverTip"] = "Il passaggio del mouse su un'icona qui bloccherà le tue macro/incantesimi @mouseover in quel punto. Lascia questa casella deselezionata per evitarlo del tutto."

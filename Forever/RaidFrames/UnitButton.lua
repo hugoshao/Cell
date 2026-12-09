@@ -443,6 +443,12 @@ local function ResetIndicators()
         -- update healthThresholds
         elseif t["indicatorName"] == "healthThresholds" then
             I.UpdateHealthThresholds()
+
+        -- update weakenedSoul（虚弱灵魂：内置指示器，靠读盾的增益反推）
+        elseif t["indicatorName"] == "weakenedSoul" then
+            if I.EnableWeakenedSoul then
+                I.EnableWeakenedSoul(t["enabled"], t)
+            end
         end
 
         -- update extra
@@ -476,22 +482,37 @@ local function ResetIndicators()
     end
 end
 
-local function HandleIndicators(b)
-    BD(b)._indicatorsReady = nil
+local function HandleIndicators(b, deadline)
+    local hinfo = BD(b)._hinfo
+    if not hinfo then
+        BD(b)._indicatorsReady = nil
 
-    if BD(b)._waitingForIndicatorCreation then
-        BD(b)._waitingForIndicatorCreation = nil
-        I.CreateDefensiveCooldowns(b)
-        I.CreateOffensiveCooldowns(b)
-        I.CreateExternalCooldowns(b)
-        I.CreateAllCooldowns(b)
-        I.CreateDebuffs(b)
+        if BD(b)._waitingForIndicatorCreation then
+            BD(b)._waitingForIndicatorCreation = nil
+            I.CreateDefensiveCooldowns(b)
+            I.CreateOffensiveCooldowns(b)
+            I.CreateExternalCooldowns(b)
+            I.CreateAllCooldowns(b)
+            I.CreateDebuffs(b)
+        end
+
+        -- NOTE: Remove old
+        I.RemoveAllCustomIndicators(b)
+
+        --! 快照配置顺序（原来用 next 遍历，顺序随表结构走；续做必须保持同一顺序）
+        hinfo = { keys = {} }
+        for k in next, BD(b)._config do
+            hinfo.keys[#hinfo.keys + 1] = k
+        end
+        hinfo.i = 1
+        BD(b)._hinfo = hinfo
     end
 
-    -- NOTE: Remove old
-    I.RemoveAllCustomIndicators(b)
-
-    for _, t in next, BD(b)._config do
+    local keys, nKeys = hinfo.keys, #hinfo.keys
+    local i = hinfo.i
+    while i <= nKeys do
+        local t = BD(b)._config[keys[i]]
+        if t then
         local indicator = BD(b).indicators[t["indicatorName"]] or I.CreateIndicator(b, t)
         indicator.configs = t
 
@@ -742,7 +763,15 @@ local function HandleIndicators(b)
         --         indicator:UpdatePixelPerfect()
         --     end
         -- end
+        end
+
+        i = i + 1
+        hinfo.i = i
+        if deadline and debugprofilestop() > deadline then
+            return false
+        end
     end
+    BD(b)._hinfo = nil
 
     --! update pixel perfect for widgets
     B.UpdatePixelPerfect(b, true)
@@ -769,13 +798,21 @@ local queue = {}
 local WAITING_FOR_INIT = "WAITING_FOR_INIT"
 local WAITING_FOR_UPDATE = "WAITING_FOR_UPDATE"
 
+--! 当前帧给「建指示器」用的时间上限（debugprofilestop 时间轴）。
+local handleDeadline
+
 local function Process(b)
     if b then
         -- print("Process", GetTime(), b:GetName(), BD(b)._status)
         if BD(b)._status == WAITING_FOR_INIT then
             -- print("processing_init", GetTime(), b:GetName())
             BD(b)._status = "processing"
-            HandleIndicators(b)
+            --! 预算用尽时 HandleIndicators 返回 false，这个按钮留在队列里，下一帧从断点继续。
+            --! 以前是按「一个按钮」为最小单位，一个按钮 12~50ms，预算形同虚设。
+            if HandleIndicators(b, handleDeadline) == false then
+                BD(b)._status = WAITING_FOR_INIT
+                return
+            end
             UnitButton_UpdateAuras(b)
         elseif BD(b)._status == WAITING_FOR_UPDATE then
             -- print("processing_update", GetTime(), b:GetName())
@@ -807,8 +844,10 @@ end
 -- Time-budgeted instead of a fixed item count per tick, since HandleIndicators()
 -- cost varies a lot per layout -- a fixed count either wastes frame time or
 -- blows the frame budget.
+--! 预算是「建指示器」的：HandleIndicators 处理完一个指示器就检查一次，超了就留给下一帧。
 updater:SetScript("OnUpdate", function()
-    local deadline = debugprofilestop() + 3
+    local deadline = debugprofilestop() + 6
+    handleDeadline = deadline
     while true do
         local b = next(queue)
         if not b then
@@ -839,6 +878,7 @@ local function AddToInitQueue(b)
     BD(b)._indicatorsReady = nil
     BD(b)._status = WAITING_FOR_INIT
     BD(b)._config = Cell.vars.currentLayoutTable["indicators"]
+    BD(b)._hinfo = nil -- 重新开始：丢掉上一次跨帧续做的断点
     queue[b] = true
 end
 
@@ -846,6 +886,7 @@ local function AddToUpdateQueue(b)
     if queue[b] then return end
     BD(b)._indicatorsReady = nil
     BD(b)._status = WAITING_FOR_UPDATE
+    BD(b)._hinfo = nil
     queue[b] = true
 end
 
@@ -914,6 +955,100 @@ local activeLayouts = {
     party = nil,
     raid = nil,
 }
+--! 给 Core.lua 判断「这一档的指示器是不是已经按当前布局建好了」（登录预建也算），
+--! 建好了就不必在切档时清 _indicatorsReady，否则那些按钮会被误判成没建、再建一遍。
+Cell._activeLayouts = activeLayouts
+
+-------------------------------------------------
+-- 小队档指示器预建（登录后空闲时静默完成）
+-------------------------------------------------
+--! 首次切进「小队」档时，这一档的指示器要在那一帧从零创建（实测 270ms+），
+--! 随后还要解码一两秒纹理 —— 玩家正好盯着屏幕，表现就是「一组队就卡一下」。
+--! 这里趁登录后、单人、脱战的空闲时段，按小队档自己的布局表先建好，并把
+--! activeLayouts["party"] 置上，进组时 UpdateIndicators 就直接走轻路径。
+--! 团队档（40 个按钮、上千个指示器）不预建：内存和登录后开销都太大。
+--! 整段放在 do 块里，避免给这个已经很大的文件再加常驻 local。
+do
+    local prebuildDone, prebuildTries = false, 0
+
+    local function CountPartyButtons()
+        local n = 0
+        if not (Cell.unitButtons and Cell.unitButtons.party) then return 0 end
+        for i, btn in pairs(Cell.unitButtons.party) do
+            if i ~= "units" and type(btn) == "table" and btn.GetName then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    local function PrebuildPartyIndicators()
+        if prebuildDone then return true end
+        prebuildTries = prebuildTries + 1
+        if prebuildTries > 150 then -- 5 分钟内条件一直不满足就放弃，别没完没了地试
+            prebuildDone = true
+            return true
+        end
+        if not Cell.isRetail then prebuildDone = true return true end
+        if not (Cell.loaded and Cell.vars and Cell.vars.currentLayoutTable) then return false end
+        if InCombatLockdown() then return false end
+        if (GetNumGroupMembers() or 0) > 0 then return false end
+        if Cell.vars.groupType ~= "solo" then return false end
+        if CountPartyButtons() == 0 then return false end
+
+        local name = (Cell.vars.layoutAutoSwitch and Cell.vars.layoutAutoSwitch["party"]) or "default"
+        if name == "hide" then prebuildDone = true return true end
+        local tbl = CellDB["layouts"] and CellDB["layouts"][name]
+        if type(tbl) ~= "table" or type(tbl["indicators"]) ~= "table" then return false end
+        if activeLayouts["party"] == name then prebuildDone = true return true end
+
+        -- 创建过程中会读 Cell.vars.currentLayoutTable（冷却类开关、宠物减益等），
+        -- 所以整段临时切到小队档的布局表，建完立刻还原。
+        local saved = Cell.vars.currentLayoutTable
+        Cell.vars.currentLayoutTable = tbl
+        local ok, err = pcall(function()
+            for i, btn in pairs(Cell.unitButtons.party) do
+                if i ~= "units" and type(btn) == "table" and btn.GetName then
+                    BD(btn)._config = tbl["indicators"]
+                    BD(btn)._status = nil
+                    BD(btn)._hinfo = nil
+                    HandleIndicators(btn)
+                end
+            end
+        end)
+        Cell.vars.currentLayoutTable = saved
+
+        prebuildDone = true -- 不管成败只做一次：失败就退回原来的按需创建，别反复卡
+        if ok then
+            activeLayouts["party"] = name
+            F.Debug("|cff7CFC00PrebuildPartyIndicators:|r done, layout=", name)
+        else
+            F.Debug("|cffff4444PrebuildPartyIndicators failed:|r", err)
+        end
+        return true
+    end
+
+    local prebuildTicker
+    local function StartPrebuildTicker()
+        if prebuildDone or prebuildTicker then return end
+        prebuildTicker = C_Timer.NewTicker(2, function()
+            if PrebuildPartyIndicators() then
+                if prebuildTicker then
+                    prebuildTicker:Cancel()
+                    prebuildTicker = nil
+                end
+            end
+        end)
+    end
+
+    local prebuildLoader = CreateFrame("Frame")
+    prebuildLoader:RegisterEvent("PLAYER_ENTERING_WORLD")
+    prebuildLoader:SetScript("OnEvent", function(self)
+        self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+        -- 登录后 Cell 自己还有一段初始化在跑，错开 6 秒再动手，避免叠在同一段时间里。
+        C_Timer.After(6, StartPrebuildTicker)
+    end)
+end
 
 local function UpdateIndicators(layout, indicatorName, setting, value, value2)
     F.Debug("|cffff7777UpdateIndicators:|r ", layout, indicatorName, setting, value, value2)
@@ -979,6 +1114,56 @@ local function UpdateIndicators(layout, indicatorName, setting, value, value2)
 
     else
         -- changed in IndicatorsTab
+        --! 虚弱灵魂（自建内置指示器，Forever/Indicators/WeakenedSoul.lua）：任何一项设置变化
+        --! 都整体重读配置再重画，然后直接返回。走通用分支有两个问题：一是它会去调这个普通
+        --! Frame 没有的方法，二是改监视列表时那个分支会把指示器 Hide() 掉（块就再也不出现）。
+        --! 位置 / 尺寸 / 帧层级仍按通用方式应用 —— 它本来就是个普通 Frame。
+        if indicatorName == "weakenedSoul" then
+            if setting == "enabled" then
+                enabledIndicators[indicatorName] = value
+            end
+            local list = Cell.vars and Cell.vars.currentLayoutTable and Cell.vars.currentLayoutTable["indicators"]
+            local idx = Cell.defaults.indicatorIndices["weakenedSoul"]
+            local t = list and idx and list[idx]
+            if t then
+                --! 面板可能编辑的是"已保存但非当前"的布局，那边的表和我们读到的不是同一份；
+                --! 本次变动的值直接盖上去，免得读到的还是旧值。
+                if setting == "enabled" then t["enabled"] = value
+                elseif setting == "source" then t["source"] = value
+                elseif setting == "showDuration" then t["showDuration"] = value
+                elseif setting == "font" then t["font"] = value
+                elseif setting == "auras" then t["auras"] = value2 or value
+                elseif setting == "checkbutton" and (value == "showAnimation" or value == "showDuration") then
+                    t[value] = value2
+                elseif setting == "animationStyle" then
+                    t["animationStyle"] = value
+                end
+                if I.EnableWeakenedSoul then I.EnableWeakenedSoul(t["enabled"], t) end
+                if I.RefreshWeakenedSoulFrames then I.RefreshWeakenedSoulFrames() end
+            end
+            if setting == "position" then
+                F.IterateAllUnitButtons(function(b)
+                    local ind = BD(b).indicators[indicatorName]
+                    if not ind then return end
+                    P.ClearPoints(ind)
+                    local relativeTo = value[2] == "healthBar" and BD(b).widgets.healthBar or b
+                    P.Point(ind, value[1], relativeTo, value[3], value[4], value[5])
+                end, true)
+            elseif setting == "size" then
+                F.IterateAllUnitButtons(function(b)
+                    local ind = BD(b).indicators[indicatorName]
+                    if ind then P.Size(ind, value[1], value[2]) end
+                end, true)
+            elseif setting == "frameLevel" then
+                F.IterateAllUnitButtons(function(b)
+                    local ind = BD(b).indicators[indicatorName]
+                    local parent = ind and ind:GetParent()
+                    if parent then ind:SetFrameLevel(parent:GetFrameLevel() + value) end
+                end, true)
+            end
+            return
+        end
+
         if setting == "enabled" then
             enabledIndicators[indicatorName] = value
 
@@ -6573,6 +6758,7 @@ function CellUnitButton_OnLoad(button)
     I.CreateCrowdControls(button)
     I.CreateActions(button)
     I.CreateMissingBuffs(button)
+    if I.CreateWeakenedSoul then I.CreateWeakenedSoul(button) end
     I.CreateHealthThresholds(button)
     U.CreateSpellRequestIcon(button)
     U.CreateDispelRequestText(button)

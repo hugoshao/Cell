@@ -229,7 +229,7 @@ local function DismissCompatibilityReset(kind)
     GetCompatibilityDB()[kind] = true
 
     if F.AddAddonNotification then
-        F.AddAddonNotification("warning", "Compatibility warning saved", "Cell will stop asking for a reset for this profile. Open About > Compatibility to review what still needs attention.")
+        F.AddAddonNotification("warning", "Compatibility warning saved", "Cell will stop asking for a reset for this profile. Type /cell diag to review what still needs attention.")
     end
 
     Cell.Fire("UpdateCompatibilityReport")

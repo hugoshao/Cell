@@ -128,7 +128,11 @@ local function BuildExcludeSpellMap()
     local layout = Cell.vars and Cell.vars.currentLayoutTable
     if layout and layout.indicators then
         for _, t in ipairs(layout.indicators) do
+            --! 虚弱灵魂指示器（weakenedSoul）只是把盾当"刚被套过盾"的触发信号，它自己并不画
+            --! 这条增益。把它算成"已被别的指示器消费"，治疗者视图就会把盾整条过滤掉：
+            --! 玩家看到的就是"开了虚弱灵魂，Healers 里的盾没了"。所以这里必须排掉它。
             if t and t.enabled and t.auraType == "buff" and t.name ~= "Healers"
+                and t.indicatorName ~= "weakenedSoul"
                 and not t.keepInHealers and type(t.auras) == "table" then
                 for k, v in pairs(t.auras) do
                     -- hasColor types (border/bars/blocks) store {spellId, color} pairs, not a plain
@@ -755,7 +759,13 @@ if SUPPORTED then
         end
     end)
 
-    Cell.RegisterCallback("UpdateLayout", "HealersAuraDisplay_UpdateLayout", function()
+    --! 同布局名的切档不重扫（理由同 CombatAuraDisplay）：布局没变，刷新结果不变。
+    local healersAuraAppliedLayout
+    Cell.RegisterCallback("UpdateLayout", "HealersAuraDisplay_UpdateLayout", function(layout, which, reason)
+        if not which and reason == "switch" and healersAuraAppliedLayout == layout then
+            return
+        end
+        if not which then healersAuraAppliedLayout = layout end
         C_Timer.After(0, I.RefreshAllHealersAuraDisplays)
     end)
 

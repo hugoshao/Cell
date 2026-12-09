@@ -246,6 +246,10 @@ local function CreateLayoutPreview()
 end
 
 local function UpdateLayoutPreview()
+    --! 12.x：预览框是 Cell.frames.mainFrame 的子对象，而 mainFrame 因为挂着安全 header
+    --! 在战斗中会被判为受保护 ⇒ SetSize / CreateFrame 都会被拦（ADDON_ACTION_BLOCKED）。
+    --! 战斗中刷预览本来就刷不出来，直接跳过，脱战后重开布局页即可。
+    if InCombatLockdown() then return end
     if not layoutPreview then
         CreateLayoutPreview()
     end
@@ -544,6 +548,10 @@ local function CreateNPCPreview()
 end
 
 local function UpdateNPCPreview()
+    --! 12.x：预览框是 Cell.frames.mainFrame 的子对象，而 mainFrame 因为挂着安全 header
+    --! 在战斗中会被判为受保护 ⇒ SetSize / CreateFrame 都会被拦（ADDON_ACTION_BLOCKED）。
+    --! 战斗中刷预览本来就刷不出来，直接跳过，脱战后重开布局页即可。
+    if InCombatLockdown() then return end
     if not npcPreview then
         CreateNPCPreview()
     end
@@ -793,6 +801,10 @@ local function CreatePetPreview()
 end
 
 local function UpdatePetPreview()
+    --! 12.x：预览框是 Cell.frames.mainFrame 的子对象，而 mainFrame 因为挂着安全 header
+    --! 在战斗中会被判为受保护 ⇒ SetSize / CreateFrame 都会被拦（ADDON_ACTION_BLOCKED）。
+    --! 战斗中刷预览本来就刷不出来，直接跳过，脱战后重开布局页即可。
+    if InCombatLockdown() then return end
     if not petPreview then
         CreatePetPreview()
     end
@@ -1072,6 +1084,10 @@ local function CreateSpotlightPreview()
 end
 
 local function UpdateSpotlightPreview()
+    --! 12.x：预览框是 Cell.frames.mainFrame 的子对象，而 mainFrame 因为挂着安全 header
+    --! 在战斗中会被判为受保护 ⇒ SetSize / CreateFrame 都会被拦（ADDON_ACTION_BLOCKED）。
+    --! 战斗中刷预览本来就刷不出来，直接跳过，脱战后重开布局页即可。
+    if InCombatLockdown() then return end
     if not spotlightPreview then
         CreateSpotlightPreview()
     end
@@ -1321,6 +1337,32 @@ local typeSwitch, currentProfileBox
 local layoutDropdown, soloDropdown, partyDropdown, raidOutdoorDropdown, raidInstanceDropdown, raidMythicDropdown, arenaDropdown, bg15Dropdown, bg40Dropdown
 local raid10Dropdown, raid25Dropdown -- wrath
 local bgDropdown -- vanilla
+
+--! 每个自动切换下拉框登记成一行：key = layoutAutoSwitch 里的键，text = 上方标题。
+--! "现在哪一档在用" 直接比 key（Cell.vars.layoutGroupType），不再按
+--! inBattleground / inInstance / inMythic 一层层 if 判断。
+local autoSwitchRows = {}
+
+local function AddAutoSwitchRow(key, text, dropdown)
+    autoSwitchRows[#autoSwitchRows + 1] = {["key"] = key, ["text"] = text, ["dropdown"] = dropdown}
+    return dropdown
+end
+
+local function GetAutoSwitchDropdown(key)
+    for _, row in ipairs(autoSwitchRows) do
+        if row["key"] == key then
+            return row["dropdown"]
+        end
+    end
+end
+
+--! 高度按行数算：每行 30（下拉框 20 + 间隙 10），6 行 = 430。
+--! 不要再用 GetTop/GetBottom 反推 —— 跨缩放的坐标空间不可靠，实测会多出近一倍空白。
+local function FitAutoSwitchFrameHeight()
+    local rows = #autoSwitchRows
+    if rows < 1 then return end
+    P.Height(autoSwitchFrame, 430 + 30 * (rows - 6))
+end
 local LoadLayoutDropdown, LoadAutoSwitchDropdowns
 local LoadLayoutDB, UpdateButtonStates, LoadLayoutAutoSwitchDB
 
@@ -1434,27 +1476,8 @@ local function CreateLayoutPane()
                         -- NOTE: rename
                         Cell.vars.layoutAutoSwitch[groupType] = name
                         -- update its dropdown selection
-                        if groupType == "party" then
-                            partyDropdown:SetSelected(name)
-                        elseif groupType == "raid_outdoor" then
-                            raidOutdoorDropdown:SetSelected(name)
-                        elseif groupType == "raid_instance" then
-                            raidInstanceDropdown:SetSelected(name)
-                        elseif groupType == "raid_mythic" then
-                            raidMythicDropdown:SetSelected(name)
-                        elseif groupType == "raid10" then
-                            raid10Dropdown:SetSelected(name)
-                        elseif groupType == "raid25" then
-                            raid25Dropdown:SetSelected(name)
-                        elseif groupType == "arena" then
-                            arenaDropdown:SetSelected(name)
-                        elseif groupType == "battleground15" then
-                            bg15Dropdown:SetSelected(name)
-                        elseif groupType == "battleground40" then
-                            bg40Dropdown:SetSelected(name)
-                        elseif groupType == "battleground" then
-                            bgDropdown:SetSelected(name)
-                        end
+                        local dropdown = GetAutoSwitchDropdown(groupType)
+                        if dropdown then dropdown:SetSelected(name) end
                     end
                 end
 
@@ -1512,27 +1535,8 @@ local function CreateLayoutPane()
                     -- NOTE: set to default
                     Cell.vars.layoutAutoSwitch[groupType] = "default"
                     -- update its dropdown selection
-                    if groupType == "party" then
-                        partyDropdown:SetSelectedValue("default")
-                    elseif groupType == "raid_outdoor" then
-                        raidOutdoorDropdown:SetSelectedValue("default")
-                    elseif groupType == "raid_instance" then
-                        raidInstanceDropdown:SetSelectedValue("default")
-                    elseif groupType == "raid_mythic" then
-                        raidMythicDropdown:SetSelectedValue("default")
-                    elseif groupType == "raid10" then
-                        raid10Dropdown:SetSelectedValue("default")
-                    elseif groupType == "raid25" then
-                        raid25Dropdown:SetSelectedValue("default")
-                    elseif groupType == "arena" then
-                        arenaDropdown:SetSelectedValue("default")
-                    elseif groupType == "battleground15" then
-                        bg15Dropdown:SetSelectedValue("default")
-                    elseif groupType == "battleground40" then
-                        bg40Dropdown:SetSelectedValue("default")
-                    elseif groupType == "battleground" then
-                        bgDropdown:SetSelectedValue("default")
-                    end
+                    local dropdown = GetAutoSwitchDropdown(groupType)
+                    if dropdown then dropdown:SetSelectedValue("default") end
                 end
             end
 
@@ -1707,6 +1711,7 @@ local function CreateAutoSwitchPane()
     soloText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
     soloText:SetPoint("BOTTOMLEFT", soloDropdown, "TOPLEFT", 0, 1)
     soloText.text = L["Solo"]
+    AddAutoSwitchRow("solo", soloText, soloDropdown)
 
     -- party
     partyDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
@@ -1715,97 +1720,105 @@ local function CreateAutoSwitchPane()
     partyText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
     partyText:SetPoint("BOTTOMLEFT", partyDropdown, "TOPLEFT", 0, 1)
     partyText.text = L["Party"]
-
-    -- outdoor
-    raidOutdoorDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-    raidOutdoorDropdown:SetPoint("TOPLEFT", partyDropdown, "BOTTOMLEFT", 0, -30)
-
-    raidOutdoorText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-    raidOutdoorText:SetPoint("BOTTOMLEFT", raidOutdoorDropdown, "TOPLEFT", 0, 1)
-    raidOutdoorText.text = raidOutdoor
+    AddAutoSwitchRow("party", partyText, partyDropdown)
 
     if Cell.isRetail then
-        -- instance
-        raidInstanceDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        raidInstanceDropdown:SetPoint("TOPLEFT", raidOutdoorDropdown, "BOTTOMLEFT", 0, -30)
+        --! 第二轮只按团队真实人数分档：无限服没有竞技场、没有史诗副本，
+        --! 官方团本 10 / 20 / 40 ⇒ 档位 1-13 / 14-15 / 16-25 / 26-40（10 档放到 13 人、
+        --! 20 档放到 25 人，给多组/掉线留余地）；战歌 10 / 阿拉希 15 / 奥山 40 仍落在 10/15/40 档。
+        local anchor = partyDropdown
+        for i, key in ipairs(Cell.RAID_SIZE_GROUP_TYPES) do
+            local dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            dropdown:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -30)
 
-        raidInstanceText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        raidInstanceText:SetPoint("BOTTOMLEFT", raidInstanceDropdown, "TOPLEFT", 0, 1)
-        raidInstanceText.text = raidInstance
+            local text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            text:SetPoint("BOTTOMLEFT", dropdown, "TOPLEFT", 0, 1)
+            text.text = (L["Raid %s"]):format(Cell.RAID_SIZE_LABELS[i])
+            AddAutoSwitchRow(key, text, dropdown)
 
-        -- mythic
-        raidMythicDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        raidMythicDropdown:SetPoint("TOPLEFT", raidInstanceDropdown, "BOTTOMLEFT", 0, -30)
-
-        raidMythicText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        raidMythicText:SetPoint("BOTTOMLEFT", raidMythicDropdown, "TOPLEFT", 0, 1)
-        raidMythicText.text = raidMythic
-
-    elseif Cell.isMists or Cell.isCata or Cell.isWrath then
-        -- raid10
-        raid10Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        raid10Dropdown:SetPoint("TOPLEFT", raidOutdoorDropdown, "BOTTOMLEFT", 0, -30)
-
-        raid10Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        raid10Text:SetPoint("BOTTOMLEFT", raid10Dropdown, "TOPLEFT", 0, 1)
-        raid10Text.text = L["Raid"].." 10"
-
-        -- raid25
-        raid25Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        raid25Dropdown:SetPoint("TOPLEFT", raid10Dropdown, "BOTTOMLEFT", 0, -30)
-
-        raid25Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        raid25Text:SetPoint("BOTTOMLEFT", raid25Dropdown, "TOPLEFT", 0, 1)
-        raid25Text.text = L["Raid"].." 25"
-
-    elseif Cell.isTBC or Cell.isVanilla then
-        -- instance
-        raidInstanceDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        raidInstanceDropdown:SetPoint("TOPLEFT", raidOutdoorDropdown, "BOTTOMLEFT", 0, -30)
-
-        raidInstanceText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        raidInstanceText:SetPoint("BOTTOMLEFT", raidInstanceDropdown, "TOPLEFT", 0, 1)
-        raidInstanceText.text = raidInstance
-    end
-
-    -- arena
-    arenaDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-    if Cell.isRetail then
-        arenaDropdown:SetPoint("TOPLEFT", raidMythicDropdown, "BOTTOMLEFT", 0, -30)
-    elseif Cell.isMists or Cell.isCata or Cell.isWrath then
-        arenaDropdown:SetPoint("TOPLEFT", raid25Dropdown, "BOTTOMLEFT", 0, -30)
-    elseif Cell.isTBC or Cell.isVanilla then
-        arenaDropdown:SetPoint("TOPLEFT", raidInstanceDropdown, "BOTTOMLEFT", 0, -30)
-    end
-
-    arenaText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-    arenaText:SetPoint("BOTTOMLEFT", arenaDropdown, "TOPLEFT", 0, 1)
-    arenaText.text = L["Arena"]
-
-    if Cell.isTBC or Cell.isVanilla then
-        -- battleground (vanilla)
-        bgDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        bgDropdown:SetPoint("TOPLEFT", arenaDropdown, "BOTTOMLEFT", 0, -30)
-
-        bgText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        bgText:SetPoint("BOTTOMLEFT", bgDropdown, "TOPLEFT", 0, 1)
-        bgText.text = _G.BATTLEGROUND
+            anchor = dropdown
+        end
     else
-        -- battleground 15
-        bg15Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        bg15Dropdown:SetPoint("TOPLEFT", arenaDropdown, "BOTTOMLEFT", 0, -30)
+        -- outdoor
+        raidOutdoorDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+        raidOutdoorDropdown:SetPoint("TOPLEFT", partyDropdown, "BOTTOMLEFT", 0, -30)
 
-        bg15Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        bg15Text:SetPoint("BOTTOMLEFT", bg15Dropdown, "TOPLEFT", 0, 1)
-        bg15Text.text = L["BG 1-15"]
+        raidOutdoorText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+        raidOutdoorText:SetPoint("BOTTOMLEFT", raidOutdoorDropdown, "TOPLEFT", 0, 1)
+        raidOutdoorText.text = raidOutdoor
+        AddAutoSwitchRow("raid_outdoor", raidOutdoorText, raidOutdoorDropdown)
 
-        -- battleground 40
-        bg40Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
-        bg40Dropdown:SetPoint("TOPLEFT", bg15Dropdown, "BOTTOMLEFT", 0, -30)
+        if Cell.isMists or Cell.isCata or Cell.isWrath then
+            -- raid10
+            raid10Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            raid10Dropdown:SetPoint("TOPLEFT", raidOutdoorDropdown, "BOTTOMLEFT", 0, -30)
 
-        bg40Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
-        bg40Text:SetPoint("BOTTOMLEFT", bg40Dropdown, "TOPLEFT", 0, 1)
-        bg40Text.text = L["BG 16-40"]
+            raid10Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            raid10Text:SetPoint("BOTTOMLEFT", raid10Dropdown, "TOPLEFT", 0, 1)
+            raid10Text.text = L["Raid"].." 10"
+            AddAutoSwitchRow("raid10", raid10Text, raid10Dropdown)
+
+            -- raid25
+            raid25Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            raid25Dropdown:SetPoint("TOPLEFT", raid10Dropdown, "BOTTOMLEFT", 0, -30)
+
+            raid25Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            raid25Text:SetPoint("BOTTOMLEFT", raid25Dropdown, "TOPLEFT", 0, 1)
+            raid25Text.text = L["Raid"].." 25"
+            AddAutoSwitchRow("raid25", raid25Text, raid25Dropdown)
+
+        elseif Cell.isTBC or Cell.isVanilla then
+            -- instance
+            raidInstanceDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            raidInstanceDropdown:SetPoint("TOPLEFT", raidOutdoorDropdown, "BOTTOMLEFT", 0, -30)
+
+            raidInstanceText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            raidInstanceText:SetPoint("BOTTOMLEFT", raidInstanceDropdown, "TOPLEFT", 0, 1)
+            raidInstanceText.text = raidInstance
+            AddAutoSwitchRow("raid_instance", raidInstanceText, raidInstanceDropdown)
+        end
+
+        -- arena
+        arenaDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+        if Cell.isMists or Cell.isCata or Cell.isWrath then
+            arenaDropdown:SetPoint("TOPLEFT", raid25Dropdown, "BOTTOMLEFT", 0, -30)
+        elseif Cell.isTBC or Cell.isVanilla then
+            arenaDropdown:SetPoint("TOPLEFT", raidInstanceDropdown, "BOTTOMLEFT", 0, -30)
+        end
+
+        arenaText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+        arenaText:SetPoint("BOTTOMLEFT", arenaDropdown, "TOPLEFT", 0, 1)
+        arenaText.text = L["Arena"]
+        AddAutoSwitchRow("arena", arenaText, arenaDropdown)
+
+        if Cell.isTBC or Cell.isVanilla then
+            -- battleground (vanilla)
+            bgDropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            bgDropdown:SetPoint("TOPLEFT", arenaDropdown, "BOTTOMLEFT", 0, -30)
+
+            bgText = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            bgText:SetPoint("BOTTOMLEFT", bgDropdown, "TOPLEFT", 0, 1)
+            bgText.text = _G.BATTLEGROUND
+            AddAutoSwitchRow("battleground", bgText, bgDropdown)
+        else
+            -- battleground 15
+            bg15Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            bg15Dropdown:SetPoint("TOPLEFT", arenaDropdown, "BOTTOMLEFT", 0, -30)
+
+            bg15Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            bg15Text:SetPoint("BOTTOMLEFT", bg15Dropdown, "TOPLEFT", 0, 1)
+            bg15Text.text = L["BG 1-15"]
+            AddAutoSwitchRow("battleground15", bg15Text, bg15Dropdown)
+
+            -- battleground 40
+            bg40Dropdown = Cell.CreateDropdown(autoSwitchPane, 140)
+            bg40Dropdown:SetPoint("TOPLEFT", bg15Dropdown, "BOTTOMLEFT", 0, -30)
+
+            bg40Text = autoSwitchPane:CreateFontString(nil, "OVERLAY", "CELL_FONT_WIDGET")
+            bg40Text:SetPoint("BOTTOMLEFT", bg40Dropdown, "TOPLEFT", 0, 1)
+            bg40Text.text = L["BG 16-40"]
+            AddAutoSwitchRow("battleground40", bg40Text, bg40Dropdown)
+        end
     end
 end
 
@@ -1849,41 +1862,8 @@ LoadAutoSwitchDropdowns = function()
     tinsert(indices, 1, "hide") -- make hide first
     tinsert(indices, 2, "default") -- make default second
 
-    -- soloDropdown
-    soloDropdown:SetItems(GetDropdownItems(indices, "solo"))
-    -- partyDropdown
-    partyDropdown:SetItems(GetDropdownItems(indices, "party"))
-    -- raidOutdoorDropdown
-    raidOutdoorDropdown:SetItems(GetDropdownItems(indices, "raid_outdoor"))
-
-    if Cell.isRetail then
-        -- raidInstanceDropdown
-        raidInstanceDropdown:SetItems(GetDropdownItems(indices, "raid_instance"))
-        -- raidMythicDropdown
-        raidMythicDropdown:SetItems(GetDropdownItems(indices, "raid_mythic"))
-
-    elseif Cell.isMists or Cell.isCata or Cell.isWrath then
-        -- raid10Dropdown
-        raid10Dropdown:SetItems(GetDropdownItems(indices, "raid10"))
-        -- raid25Dropdown
-        raid25Dropdown:SetItems(GetDropdownItems(indices, "raid25"))
-
-    elseif Cell.isTBC or Cell.isVanilla then
-        -- raidInstanceDropdown
-        raidInstanceDropdown:SetItems(GetDropdownItems(indices, "raid_instance"))
-    end
-
-    -- arenaDropdown
-    arenaDropdown:SetItems(GetDropdownItems(indices, "arena"))
-
-    if Cell.isTBC or Cell.isVanilla then
-        -- bgDropdown
-        bgDropdown:SetItems(GetDropdownItems(indices, "battleground"))
-    else
-        -- bg15Dropdown
-        bg15Dropdown:SetItems(GetDropdownItems(indices, "battleground15"))
-        -- bg40Dropdown
-        bg40Dropdown:SetItems(GetDropdownItems(indices, "battleground40"))
+    for _, row in ipairs(autoSwitchRows) do
+        row.dropdown:SetItems(GetDropdownItems(indices, row.key))
     end
 end
 
@@ -2864,6 +2844,17 @@ end
 
 LoadLayoutAutoSwitchDB = function()
     if Cell.isRetail then
+        --! 6 行（单人 / 小队 / 团队 10 人 / 15 人 / 25 人 / 40 人），比原来的 8 行少两行
+        FitAutoSwitchFrameHeight()
+        if Cell.vars.layoutAutoSwitchBy == "spec" then
+            currentProfileBox.text:SetText("|T"..Cell.vars.playerSpecIcon..":12:12:0:0:12:12:1:11:1:11|t "..Cell.vars.playerSpecName)
+        else
+            currentProfileBox.text:SetText(F.GetDefaultRoleIconEscapeSequence(Cell.vars.playerSpecRole, 12).." ".._G[Cell.vars.playerSpecRole])
+        end
+
+        typeSwitch:SetSelected(Cell.vars.layoutAutoSwitchBy)
+
+    elseif Cell.isMists then
         P.Height(autoSwitchFrame, 513)
         if Cell.vars.layoutAutoSwitchBy == "spec" then
             currentProfileBox.text:SetText("|T"..Cell.vars.playerSpecIcon..":12:12:0:0:12:12:1:11:1:11|t "..Cell.vars.playerSpecName)
@@ -2872,24 +2863,6 @@ LoadLayoutAutoSwitchDB = function()
         end
 
         typeSwitch:SetSelected(Cell.vars.layoutAutoSwitchBy)
-        raidInstanceDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid_instance"])
-        raidMythicDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid_mythic"])
-        bg15Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground15"])
-        bg40Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground40"])
-
-    elseif Cell.isMists then
-        P.Height(autoSwitchFrame, 513)
-         if Cell.vars.layoutAutoSwitchBy == "spec" then
-            currentProfileBox.text:SetText("|T"..Cell.vars.playerSpecIcon..":12:12:0:0:12:12:1:11:1:11|t "..Cell.vars.playerSpecName)
-        else
-            currentProfileBox.text:SetText(F.GetDefaultRoleIconEscapeSequence(Cell.vars.playerSpecRole, 12).." ".._G[Cell.vars.playerSpecRole])
-        end
-
-        typeSwitch:SetSelected(Cell.vars.layoutAutoSwitchBy)
-        raid10Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid10"])
-        raid25Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid25"])
-        bg15Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground15"])
-        bg40Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground40"])
 
     elseif Cell.isCata or Cell.isWrath then
         P.Height(autoSwitchFrame, 478)
@@ -2898,10 +2871,6 @@ LoadLayoutAutoSwitchDB = function()
         else
             currentProfileBox.text:SetText("|TInterface\\AddOns\\Cell\\Media\\Icons\\2:13|t "..L["Secondary Talents"])
         end
-        raid10Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid10"])
-        raid25Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid25"])
-        bg15Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground15"])
-        bg40Dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground40"])
 
     elseif Cell.isTBC or Cell.isVanilla then
         P.Height(autoSwitchFrame, 378)
@@ -2910,14 +2879,11 @@ LoadLayoutAutoSwitchDB = function()
         else
             currentProfileBox.text:SetText("|TInterface\\AddOns\\Cell\\Media\\Icons\\2:13|t "..L["Secondary Talents"])
         end
-        raidInstanceDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid_instance"])
-        bgDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["battleground"])
     end
 
-    soloDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["solo"])
-    partyDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["party"])
-    raidOutdoorDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["raid_outdoor"])
-    arenaDropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch["arena"])
+    for _, row in ipairs(autoSwitchRows) do
+        row.dropdown:SetSelectedValue(Cell.vars.layoutAutoSwitch[row.key] or "default")
+    end
 end
 
 local function UpdateLayoutAutoSwitch(layout, which)
@@ -2931,53 +2897,22 @@ local function UpdateLayoutAutoSwitch(layout, which)
         F.HidePowerFilters()
     end
 
-    soloText:SetText(soloText.text)
-    partyText:SetText(partyText.text)
-    raidOutdoorText:SetText(raidOutdoorText.text)
-    arenaText:SetText(arenaText.text)
-    if raidInstanceText then raidInstanceText:SetText(raidInstanceText.text) end
-    if raidMythicText then raidMythicText:SetText(raidMythicText.text) end
-    if raid10Text then raid10Text:SetText(raid10Text.text) end
-    if raid25Text then raid25Text:SetText(raid25Text.text) end
-    if bg15Text then bg15Text:SetText(bg15Text.text) end
-    if bg40Text then bg40Text:SetText(bg40Text.text) end
-    if bgText then bgText:SetText(bgText.text) end
-
-    if Cell.vars.inBattleground then
-        if Cell.vars.inBattleground == 15 then
-            bg15Text:SetText(Cell.GetAccentColorString()..bg15Text.text.."*")
-        elseif Cell.vars.inBattleground == 40 then
-            bg40Text:SetText(Cell.GetAccentColorString()..bg40Text.text.."*")
-        elseif Cell.vars.inBattleground == 5 then -- arena
-            arenaText:SetText(Cell.GetAccentColorString()..arenaText.text.."*")
-        else
-            bgText:SetText(Cell.GetAccentColorString()..bgText.text.."*")
-        end
-    else
+    --! 哪一档在用 = Cell.vars.layoutGroupType（由 F.UpdateLayout 写入）
+    local activeKey = Cell.vars.layoutGroupType
+    if not activeKey then
         if Cell.vars.groupType == "solo" then
-            soloText:SetText(Cell.GetAccentColorString()..soloText.text.."*")
+            activeKey = "solo"
         elseif Cell.vars.groupType == "party" then
-            partyText:SetText(Cell.GetAccentColorString()..partyText.text.."*")
+            activeKey = "party"
+        end
+    end
+
+    --! 只有当前档位染色并加 *（原版行为，保持和上游一致），其余行用默认白色。
+    for _, row in ipairs(autoSwitchRows) do
+        if row.key == activeKey then
+            row.text:SetText(Cell.GetAccentColorString()..row.text.text.."*")
         else
-            if Cell.vars.inInstance then
-                if Cell.isRetail then
-                    if Cell.vars.inMythic then
-                        raidMythicText:SetText(Cell.GetAccentColorString()..raidMythicText.text.."*")
-                    else
-                        raidInstanceText:SetText(Cell.GetAccentColorString()..raidInstanceText.text.."*")
-                    end
-                elseif Cell.isMists or Cell.isCata or Cell.isWrath then
-                    if Cell.vars.raidType == "raid10" then
-                        raid10Text:SetText(Cell.GetAccentColorString()..raid10Text.text.."*")
-                    else
-                        raid25Text:SetText(Cell.GetAccentColorString()..raid25Text.text.."*")
-                    end
-                elseif Cell.isTBC or Cell.isVanilla then
-                    raidInstanceText:SetText(Cell.GetAccentColorString()..raidInstanceText.text.."*")
-                end
-            else
-                raidOutdoorText:SetText(Cell.GetAccentColorString()..raidOutdoorText.text.."*")
-            end
+            row.text:SetText(row.text.text)
         end
     end
 end

@@ -367,7 +367,7 @@ if not GetSpecializationInfoByID then
     end
 end
 
-local CELL_VERSION_FALLBACK = "r277.9.9.12-forever"
+local CELL_VERSION_FALLBACK = "r277.9.9.25-forever"
 
 function F.InitAddonVersion()
     local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
@@ -2680,9 +2680,67 @@ local function BindColorCurve(button, fontString, formatter, curve, prop)
     return colorLanded
 end
 
+--! 时长文字配色的指纹。配色只由 Cell.vars.iconDurationColors（或调用方覆盖值）决定，
+--! 与运行时无关，所以可以安全比较；任一分量不是标量（含 12.x secret）就返回 nil 不缓存。
+local function AuraColorSignature(colors)
+    if type(colors) ~= "table" then return nil end
+    local out = {}
+    for i = 1, 3 do
+        local c = colors[i]
+        for j = 1, 4 do
+            local v
+            if type(c) == "table" then v = c[j] end
+            local tv = type(v)
+            if tv == "number" or tv == "boolean" then
+                out[#out + 1] = tostring(v)
+            elseif tv == "string" then
+                out[#out + 1] = v
+            elseif tv == "nil" then
+                out[#out + 1] = "-"
+            else
+                return nil
+            end
+            out[#out + 1] = ","
+        end
+        out[#out + 1] = ";"
+    end
+    return table.concat(out)
+end
+
 function F.BindAuraDurationText(button, fontString, formatter, auras, colorsOverride)
     if not (button and fontString and button.SetDurationText) then
         return
+    end
+
+    local colors = colorsOverride or Cell.vars.iconDurationColors
+
+    --! 去重：颜色曲线只取决于「配色 + 法术集合 + 按钮当前总时长 + 格式化函数」。
+    --! 这四样都没变、且上次建的驱动还在，就什么都不做——重建一次要走销毁旧驱动、
+    --! 重读总时长、重造曲线，而结果与上一次完全相同（组队时这段被跑上万次）。
+    --! 总时长由 ReadButtonTotalDuration 返回，内部已用 IsPlainNumber 过滤，
+    --! 只会是普通数字或 nil；其余任何类型一律不用缓存，退回原来的每次重建。
+    local bindSig, cachedSpellIds, cachedTotal
+    if type(colors) == "table" then
+        local ck = AuraColorSignature(colors)
+        if ck then
+            local spellIds = CollectSpellIds(auras)
+            local total = ReadButtonTotalDuration(button, spellIds)
+            local totalStr
+            if total == nil then
+                totalStr = "n"
+            elseif type(total) == "number" then
+                local okStr, s = pcall(tostring, total)
+                if okStr then totalStr = s end
+            end
+            if totalStr then
+                bindSig = ck .. "|" .. totalStr .. "|"
+                    .. table.concat(spellIds, ",") .. "|" .. tostring(formatter)
+                cachedSpellIds, cachedTotal = spellIds, total
+                if fontString._cellDurColorDriver and fontString._cellBindSig == bindSig then
+                    return
+                end
+            end
+        end
     end
 
     local driver = fontString._cellDurColorDriver
@@ -2692,7 +2750,6 @@ function F.BindAuraDurationText(button, fontString, formatter, auras, colorsOver
         fontString._cellDurColorDriver = nil
     end
 
-    local colors = colorsOverride or Cell.vars.iconDurationColors
     if not colors then
         TrySetDurationText(button, fontString, formatter, nil, nil)
         return
@@ -2701,11 +2758,15 @@ function F.BindAuraDurationText(button, fontString, formatter, auras, colorsOver
     local sec = (colors[3] and tonumber(colors[3][4])) or 0
     local pct = (colors[2] and tonumber(colors[2][4])) or 0
     local c1, c2, c3 = colors[1], colors[2], colors[3]
-    local total = ReadButtonTotalDuration(button, CollectSpellIds(auras))
+    local total = cachedTotal
+    if cachedSpellIds == nil then
+        total = ReadButtonTotalDuration(button, CollectSpellIds(auras))
+    end
 
     local yellowUntil = 0
     if pct > 0 then
         if BindColorCurve(button, fontString, formatter, MakePercentColorCurve(sec, pct, c1, c2, c3, 100), GetPercentProp()) then
+            if bindSig then fontString._cellBindSig = bindSig end
             return
         end
         if total then
@@ -2716,6 +2777,7 @@ function F.BindAuraDurationText(button, fontString, formatter, auras, colorsOver
         end
     end
     BindColorCurve(button, fontString, formatter, MakeRemainColorCurve(sec, yellowUntil, c1, c2, c3), GetRemainProp())
+    if bindSig then fontString._cellBindSig = bindSig end
 end
 
 local function PackAuraBarDurationColors(colors)
@@ -4344,54 +4406,168 @@ function F.InitEngineAuraButtonOnce(button)
     return true
 end
 
-function F.RestyleEngineAuraButtonFonts(button, cfg, styleFont)
+--! 光环外观的指纹：把决定「字体/锚点/偏移/颜色/堆叠数字/时长文字是否显示」的输入压成字符串。
+--! 覆盖 font[1] 与 font[2] 的 1..8 位（字号、flags、阴影、字号档、锚点、X、Y、颜色）、
+--! size[1]（决定 styleFont 用哪一档字号）、showStack、showDuration，以及时长文字配色。
+--! 这些都是纯配置，同一份配置重复设置的结果必然相同，所以指纹相同即可整段跳过。
+--! 任一项不是标量（函数 / userdata / 12.x secret）就返回 nil ⇒ 不缓存，退回每次都设。
+local function AuraStyleSignature(cfg, styleFont)
+    if type(cfg) ~= "table" then return nil end
+    local out = {}
+    local function put(v)
+        local tv = type(v)
+        if tv == "number" or tv == "boolean" then
+            out[#out + 1] = tostring(v)
+            return true
+        elseif tv == "string" then
+            out[#out + 1] = v
+            return true
+        elseif tv == "nil" then
+            out[#out + 1] = "-"
+            return true
+        end
+        return false
+    end
+
+    local font = cfg.font
+    for slot = 1, 2 do
+        local f
+        if type(font) == "table" then f = font[slot] end
+        if type(f) == "table" then
+            for i = 1, 8 do
+                local item = f[i]
+                --! 第 8 位是颜色表 {r,g,b,a}（见 Defaults/Indicator_Defaults.lua 的 font 默认值）。
+                --! 这里必须摊平后再进签名：如果直接把 table 交给 put 让它 return nil，
+                --! 整条指纹就恒为 nil，容器级与按钮级缓存永远不会命中（方案A 会变死代码）。
+                if type(item) == "table" then
+                    for j = 1, 4 do
+                        if not put(item[j]) then return nil end
+                        out[#out + 1] = ","
+                    end
+                elseif not put(item) then
+                    return nil
+                end
+                out[#out + 1] = ","
+            end
+        elseif not put(f) then
+            return nil
+        end
+        out[#out + 1] = "/"
+    end
+
+    local size
+    if type(cfg.size) == "table" then size = cfg.size[1] end
+    if not put(size) then return nil end
+    out[#out + 1] = "|"
+    if not put(cfg.showStack) then return nil end
+    out[#out + 1] = "|"
+    if not put(cfg.showDuration) then return nil end
+    out[#out + 1] = "|"
+
+    --! 零售客户端（Cell.isRetail = true）里 Cell.vars.iconDurationColors 恒为 nil
+    --! （Appearance.lua 的 color 段直接把它置 nil）。nil 是确定的「无配色」状态，
+    --! 不是「取不到值」，不能因此把整条指纹作废，否则零售端永远没有指纹、缓存永不命中。
+    local durationColors = Cell.vars and Cell.vars.iconDurationColors
+    if durationColors == nil then
+        out[#out + 1] = "-"
+    else
+        local ck = AuraColorSignature(durationColors)
+        if not ck then return nil end
+        out[#out + 1] = ck
+    end
+
+    --! 样式函数本身也要进指纹：不同模块用不同的 styleFont，同一个配置在两者下
+    --! 出来的字体并不相同，漏掉它会让后一个模块误命中前一个模块刷过的缓存。
+    if styleFont ~= nil and type(styleFont) ~= "function" then return nil end
+    out[#out + 1] = "|"
+    out[#out + 1] = tostring(styleFont)
+
+    return table.concat(out)
+end
+
+--! 判定一个区域/字体串是否受保护。提到模块级是因为按钮级快路径每秒要跑几百次，
+--! 原来定义在函数体内，等于每次调用都新建一个闭包。
+local function IsForbiddenObject(obj)
+    if not obj then return true end
+    local fn = obj.IsForbidden
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, forbidden = pcall(fn, obj)
+    return (not ok) or forbidden
+end
+
+--! 把一个字体串按配置重设：锚点、字体、阴影、颜色。host/styleFont 走参数，
+--! 同样是为了不每次调用都新建闭包。
+local function ApplyAuraFontString(fs, fontCfg, defaultAnchor, defaultX, defaultY, host, styleFont)
+    if not fs or IsForbiddenObject(fs) then return false end
+    local anchor = (type(fontCfg) == "table" and fontCfg[5]) or defaultAnchor
+    local ox = (type(fontCfg) == "table" and fontCfg[6]) or defaultX
+    local oy = (type(fontCfg) == "table" and fontCfg[7]) or defaultY
+    if not pcall(fs.ClearAllPoints, fs) then return false end
+    pcall(fs.SetPoint, fs, anchor, host, anchor, ox, oy)
+    if styleFont then
+        pcall(styleFont, fs, fontCfg, 11)
+    end
+    if type(fontCfg) == "table" and type(fontCfg[8]) == "table" then
+        local c = fontCfg[8]
+        pcall(fs.SetTextColor, fs, c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
+    end
+    return true
+end
+
+--! 第四个参数 sig 允许调用方（容器级遍历）把已经算好的指纹传进来复用：
+--! 同一次遍历里所有按钮面对的是同一份 cfg 和同一个 styleFont，签名必然相同，
+--! 逐个重算等于把同一串字符拼几百遍。不传就自己算，行为与原来一致。
+function F.RestyleEngineAuraButtonFonts(button, cfg, styleFont, sig)
     if not (button and cfg) then return end
     local host = button._cellAuraTextHost or button
-    local function isForbidden(obj)
-        if not obj then return true end
-        local ok, forbidden = pcall(function()
-            return obj.IsForbidden and obj:IsForbidden()
-        end)
-        return (not ok) or forbidden
+
+    --! 这个按钮已经按同一份配置设过外观：整套（清锚点、SetFont、阴影、颜色、SetShown）跳过。
+    --! 末尾那次时长文本绑定仍然执行——它依赖按钮当前挂载的光环总时长，会随池化复用变化，
+    --! 不能用配置指纹判断；它自己也有独立去重（见 BindAuraDurationText）。
+    if not sig then
+        sig = AuraStyleSignature(cfg, styleFont)
     end
-    local function apply(fs, fontCfg, defaultAnchor, defaultX, defaultY)
-        if not fs or isForbidden(fs) then return end
-        local anchor = (type(fontCfg) == "table" and fontCfg[5]) or defaultAnchor
-        local ox = (type(fontCfg) == "table" and fontCfg[6]) or defaultX
-        local oy = (type(fontCfg) == "table" and fontCfg[7]) or defaultY
-        if not pcall(fs.ClearAllPoints, fs) then return end
-        pcall(fs.SetPoint, fs, anchor, host, anchor, ox, oy)
-        if styleFont then
-            pcall(styleFont, fs, fontCfg, 11)
+    if sig and button._cellAuraFontSig == sig then
+        if button._cellDurationFS and cfg.showDuration and not IsForbiddenObject(button._cellDurationFS) then
+            F.BindAuraDurationText(button, button._cellDurationFS,
+                F.GetAuraDurationFormatter and F.GetAuraDurationFormatter(), cfg.auras)
         end
-        if type(fontCfg) == "table" and type(fontCfg[8]) == "table" then
-            local c = fontCfg[8]
-            pcall(fs.SetTextColor, fs, c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
-        end
+        return
     end
-    apply(button._cellStackFS, cfg.font and cfg.font[1], "TOPRIGHT", 2, 1)
-    apply(button._cellDurationFS, cfg.font and cfg.font[2], "BOTTOMRIGHT", 2, -1)
-    if button._cellStackFS and not isForbidden(button._cellStackFS) then
+
+    local okStack = ApplyAuraFontString(button._cellStackFS, cfg.font and cfg.font[1], "TOPRIGHT", 2, 1, host, styleFont)
+    local okDur = ApplyAuraFontString(button._cellDurationFS, cfg.font and cfg.font[2], "BOTTOMRIGHT", 2, -1, host, styleFont)
+    if button._cellStackFS and not IsForbiddenObject(button._cellStackFS) then
         pcall(button._cellStackFS.SetShown, button._cellStackFS, cfg.showStack ~= false)
     end
-    if button._cellDurationFS and cfg.showDuration and not isForbidden(button._cellDurationFS) then
+    if button._cellDurationFS and cfg.showDuration and not IsForbiddenObject(button._cellDurationFS) then
         F.BindAuraDurationText(button, button._cellDurationFS, F.GetAuraDurationFormatter and F.GetAuraDurationFormatter(), cfg.auras)
+    end
+
+    --! 只在确实设成了至少一个字体串之后才记指纹：两个都被 forbidden 吞掉时不记，
+    --! 免得下一次可设了却因为「已设过」而永远补不上。
+    if sig and (okStack or okDur) then
+        button._cellAuraFontSig = sig
     end
 end
 
 function F.RestyleAuraContainerFonts(container, cfg, styleFont)
     if not container then return end
-    local function isForbidden(obj)
-        if not obj then return true end
-        local ok, forbidden = pcall(function()
-            return obj.IsForbidden and obj:IsForbidden()
-        end)
-        return (not ok) or forbidden
-    end
+
+    --! 整个容器的字体兜底刷新：同一容器 + 同一份配置已经刷过就跳过。
+    --! 遍历本身只是「逐个图标再设一遍」，图标在创建时（InitAuraButton）已经拿到样式；
+    --! 这里真正的职责是配置变化后把已有图标统一刷一遍，配置一变指纹就变，会立刻重刷。
+    --! 容器被销毁重建时新容器上没有这个字段，自然也会重刷一次。
+    local sig = AuraStyleSignature(cfg, styleFont)
+    if sig and container._cellAuraFontSig == sig then return end
+
     local function walk(frame, depth)
-        if not frame or depth > 4 or isForbidden(frame) then return end
+        if not frame or depth > 4 or IsForbiddenObject(frame) then return end
         if frame._cellStackFS or frame._cellDurationFS then
-            F.RestyleEngineAuraButtonFonts(frame, cfg, styleFont)
+            --! 把这次算好的签名带下去，子按钮不再各自重算一遍。
+            F.RestyleEngineAuraButtonFonts(frame, cfg, styleFont, sig)
         end
         if not frame.GetNumChildren or not frame.GetChildren then return end
         local okCount, n = pcall(frame.GetNumChildren, frame)
@@ -4411,6 +4587,7 @@ function F.RestyleAuraContainerFonts(container, cfg, styleFont)
         end
     end
     walk(container, 0)
+    if sig then container._cellAuraFontSig = sig end
 end
 
 -- No eviction cap here on purpose: WoW frames created via CreateFrame can never
