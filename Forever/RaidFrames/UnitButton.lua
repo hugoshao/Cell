@@ -482,19 +482,18 @@ local function ResetIndicators()
     end
 end
 
+local deferredIndicatorCreators = {
+    {"defensiveCooldowns", "CreateDefensiveCooldowns"},
+    {"offensiveCooldowns", "CreateOffensiveCooldowns"},
+    {"externalCooldowns", "CreateExternalCooldowns"},
+    {"allCooldowns", "CreateAllCooldowns"},
+    {"debuffs", "CreateDebuffs"},
+}
+
 local function HandleIndicators(b, deadline)
     local hinfo = BD(b)._hinfo
     if not hinfo then
         BD(b)._indicatorsReady = nil
-
-        if BD(b)._waitingForIndicatorCreation then
-            BD(b)._waitingForIndicatorCreation = nil
-            I.CreateDefensiveCooldowns(b)
-            I.CreateOffensiveCooldowns(b)
-            I.CreateExternalCooldowns(b)
-            I.CreateAllCooldowns(b)
-            I.CreateDebuffs(b)
-        end
 
         -- NOTE: Remove old
         I.RemoveAllCustomIndicators(b)
@@ -506,6 +505,20 @@ local function HandleIndicators(b, deadline)
         end
         hinfo.i = 1
         BD(b)._hinfo = hinfo
+    end
+
+    -- First-time creation shares the same budget as indicator configuration.
+    -- Existing groups also survive a queue restart midway through creation.
+    if BD(b)._waitingForIndicatorCreation then
+        for _, creator in ipairs(deferredIndicatorCreators) do
+            if not BD(b).indicators[creator[1]] then
+                I[creator[2]](b)
+                if deadline and debugprofilestop() > deadline then
+                    return false
+                end
+            end
+        end
+        BD(b)._waitingForIndicatorCreation = nil
     end
 
     local keys, nKeys = hinfo.keys, #hinfo.keys
@@ -1007,29 +1020,58 @@ do
         if type(tbl) ~= "table" or type(tbl["indicators"]) ~= "table" then return false end
         if activeLayouts["party"] == name then prebuildDone = true return true end
 
-        -- 创建过程中会读 Cell.vars.currentLayoutTable（冷却类开关、宠物减益等），
-        -- 所以整段临时切到小队档的布局表，建完立刻还原。
-        local saved = Cell.vars.currentLayoutTable
-        Cell.vars.currentLayoutTable = tbl
-        local ok, err = pcall(function()
-            for i, btn in pairs(Cell.unitButtons.party) do
-                if i ~= "units" and type(btn) == "table" and btn.GetName then
-                    BD(btn)._config = tbl["indicators"]
-                    BD(btn)._status = nil
-                    BD(btn)._hinfo = nil
-                    HandleIndicators(btn)
-                end
+        local buttons = {}
+        for i, btn in pairs(Cell.unitButtons.party) do
+            if i ~= "units" and type(btn) == "table" and btn.GetName then
+                buttons[#buttons + 1] = btn
             end
-        end)
-        Cell.vars.currentLayoutTable = saved
-
-        prebuildDone = true -- 不管成败只做一次：失败就退回原来的按需创建，别反复卡
-        if ok then
-            activeLayouts["party"] = name
-            F.Debug("|cff7CFC00PrebuildPartyIndicators:|r done, layout=", name)
-        else
-            F.Debug("|cffff4444PrebuildPartyIndicators failed:|r", err)
         end
+        local index = 1
+        local soloLayout = Cell.vars.currentLayoutTable
+
+        local function step()
+            -- Stop if the player starts playing in another group/layout.
+            -- Normal initialization will take over any partially built button.
+            if InCombatLockdown() or (GetNumGroupMembers() or 0) > 0
+                or Cell.vars.groupType ~= "solo" or Cell.vars.currentLayoutTable ~= soloLayout
+                or ((Cell.vars.layoutAutoSwitch and Cell.vars.layoutAutoSwitch["party"]) or "default") ~= name
+                or CellDB["layouts"][name] ~= tbl then
+                return
+            end
+
+            -- Constructors read the current layout; restore it before yielding.
+            local saved = Cell.vars.currentLayoutTable
+            Cell.vars.currentLayoutTable = tbl
+            local ok, finished = pcall(function()
+                local deadline = debugprofilestop() + 2
+                while index <= #buttons do
+                    local btn = buttons[index]
+                    if BD(btn)._status then return end -- owned by the normal queue
+                    if BD(btn)._config ~= tbl["indicators"] then
+                        BD(btn)._config = tbl["indicators"]
+                        BD(btn)._hinfo = nil
+                    end
+                    if HandleIndicators(btn, deadline) == false then return false end
+                    BD(btn)._config = nil
+                    index = index + 1
+                    if index <= #buttons and debugprofilestop() > deadline then return false end
+                end
+                return true
+            end)
+            Cell.vars.currentLayoutTable = saved
+
+            if not ok then
+                F.Debug("|cffff4444PrebuildPartyIndicators failed:|r", finished)
+            elseif finished then
+                activeLayouts["party"] = name
+                F.Debug("|cff7CFC00PrebuildPartyIndicators:|r done, layout=", name)
+            elseif finished == false then
+                C_Timer.After(0, step)
+            end
+        end
+
+        prebuildDone = true
+        step()
         return true
     end
 
