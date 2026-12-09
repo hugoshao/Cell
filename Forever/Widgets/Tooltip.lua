@@ -146,7 +146,8 @@ function F.ApplyEngineAuraButtonTooltip(button, noTooltip)
         pcall(button.SetMouseMotionEnabled, button, wantMotion)
     end
     if button.SetHideTooltipInCombat then
-        pcall(button.SetHideTooltipInCombat, button, wantMotion and HideUnitTooltipsInCombat())
+        -- General's combat toggle only hides unit tooltips, not aura tooltips.
+        pcall(button.SetHideTooltipInCombat, button, false)
     end
 end
 
