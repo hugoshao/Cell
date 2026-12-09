@@ -7878,6 +7878,48 @@ local function CreateSetting_TargetedSpellBarsListInfo(parent)
     return widget
 end
 
+-- Name Text: keep roster numbering in the existing name indicator.
+local function CreateSetting_NameDisplay(parent)
+    local widget = settingWidgets["nameDisplay"]
+    if not widget then
+        widget = Cell.CreateFrame("CellIndicatorSettings_NameDisplay", parent, 240, 50)
+        settingWidgets["nameDisplay"] = widget
+
+        widget.dropdown = Cell.CreateDropdown(widget, 245)
+        widget.dropdown:SetPoint("TOPLEFT", 5, -20)
+        local items = {}
+        for _, option in ipairs({
+            {"Name Only", "name"},
+            {"Group Number and Name", "group_name"},
+            {"Raid Position and Name", "position_name"},
+            {"Raid Position Only", "position"},
+        }) do
+            local value = option[2]
+            tinsert(items, {
+                ["text"] = L[option[1]],
+                ["value"] = value,
+                ["onClick"] = function() widget.func(value) end,
+            })
+        end
+        widget.dropdown:SetItems(items)
+
+        widget.label = widget:CreateFontString(nil, "OVERLAY", font_name)
+        widget.label:SetText(L["Name Display"])
+        widget.label:SetPoint("BOTTOMLEFT", widget.dropdown, "TOPLEFT", 0, 1)
+
+        function widget:SetFunc(func)
+            widget.func = func
+        end
+
+        function widget:SetDBValue(value)
+            widget.dropdown:SetSelectedValue(value)
+        end
+    end
+
+    widget:Show()
+    return widget
+end
+
 -- Forever only ("Name Text" indicator): Full "First Surname" / First name only / Surname only.
 -- No-op field on Retail (F.WithSurname/F.ForeverShortName just pass the name through there), but
 -- the dropdown itself is only ever listed in this Forever copy's "nameText" settingsTable anyway.
@@ -9107,6 +9149,7 @@ local builders = {
     ["animationStyle"] = CreateSetting_AnimationStyle,
     ["targetedSpellsDisplayMode"] = CreateSetting_TargetedSpellsDisplayMode,
     ["nameFormat"] = CreateSetting_NameFormat,
+    ["nameDisplay"] = CreateSetting_NameDisplay,
     ["levelFormat"] = CreateSetting_LevelFormat,
     ["targetedSpellBarsPreview"] = CreateSetting_TargetedSpellBarsPreview,
     ["targetedSpellBarsListInfo"] = CreateSetting_TargetedSpellBarsListInfo,

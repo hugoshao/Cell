@@ -1883,6 +1883,24 @@ function F.GetRaidInfoByName(fullName)
     end
 end
 
+-- Count members in raid roster order, independent of frame sorting.
+function F.GetRaidPosition(unit)
+    if not unit or not IsInRaid() or not F.IsKnownTrue(UnitIsPlayer(unit)) then return end
+    local index = UnitInRaid(unit)
+    if not index then return end
+
+    local group = select(3, GetRaidRosterInfo(index))
+    if not group then return end
+
+    local position = 0
+    for i = 1, index do
+        if select(3, GetRaidRosterInfo(i)) == group then
+            position = position + 1
+        end
+    end
+    return group, position
+end
+
 function F.GetRaidInfoBySubgroupIndex(group, index)
     local currentIndex = 0
     for i = 1, GetNumGroupMembers() do

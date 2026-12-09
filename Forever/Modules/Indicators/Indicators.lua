@@ -378,6 +378,9 @@ local function InitIndicator(indicatorName)
     elseif indicatorName == "statusIcon" then
         indicator:SetTexture("Interface\\RaidFrame\\Raid-Icon-Rez")
 
+    elseif indicatorName == "classIcon" then
+        indicator:SetClass(Cell.vars.playerClass)
+
     elseif indicatorName == "roleIcon" then
         -- texture type cannot glow by LCG
         indicator.preview = indicator.preview or CreateFrame("Frame", nil, previewButton)
@@ -1008,6 +1011,9 @@ local function UpdateIndicators(layout, indicatorName, setting, value, value2)
                 if type(t["showGroupNumber"]) == "boolean" then
                     indicator:ShowGroupNumber(t["showGroupNumber"])
                 end
+                if indicator.SetNameDisplay then
+                    indicator:SetNameDisplay(t["nameDisplay"])
+                end
                 -- update nameFormat (Forever: Full / First Only / Last Only)
                 if t["nameFormat"] and indicator.SetNameFormat then
                     indicator:SetNameFormat(t["nameFormat"])
@@ -1215,6 +1221,8 @@ local function UpdateIndicators(layout, indicatorName, setting, value, value2)
             indicator:SetSpacing(value)
         elseif setting == "orientation" then
             indicator:SetOrientation(value)
+        elseif setting == "nameDisplay" then
+            indicator:SetNameDisplay(value)
         elseif setting == "nameFormat" then
             if indicator.SetNameFormat then
                 indicator:SetNameFormat(value)
@@ -2038,7 +2046,7 @@ local midnightDurationFont = "font2:durationFont"
 local midnightDurationVisibility = Cell.isMidnight and "durationVisibilitySimple" or "durationVisibility"
 if Cell.isRetail or Cell.isMists then
     indicatorSettings = {
-        ["nameText"] = {"enabled", "color-class", "textWidth", "checkbutton:showGroupNumber", "nameFormat", "vehicleNamePosition", "position", "frameLevel", "font-noOffset"},
+        ["nameText"] = {"enabled", "color-class", "textWidth", "nameDisplay", "nameFormat", "vehicleNamePosition", "position", "frameLevel", "font-noOffset"},
         ["levelText"] = {"enabled", "levelFormat", "color", "position", "frameLevel", "font-noOffset"},
         ["statusText"] = {"enabled", "checkbutton:showTimer", "checkbutton2:showBackground", "statusColors", "statusPosition", "frameLevel", "font-noOffset"},
         ["healthText"] = {"|cffff7727"..L["MODERATE CPU USAGE"], "enabled", "healthFormat", "position", "frameLevel", "font-noOffset"},
@@ -2127,7 +2135,7 @@ if Cell.isRetail or Cell.isMists then
 
 elseif Cell.isCata or Cell.isWrath then
     indicatorSettings = {
-        ["nameText"] = {"enabled", "color-class", "textWidth", "checkbutton:showGroupNumber", "vehicleNamePosition", "position", "frameLevel", "font-noOffset"},
+        ["nameText"] = {"enabled", "color-class", "textWidth", "nameDisplay", "vehicleNamePosition", "position", "frameLevel", "font-noOffset"},
         ["levelText"] = {"enabled", "levelFormat", "color", "position", "frameLevel", "font-noOffset"},
         ["statusText"] = {"enabled", "checkbutton:showTimer", "checkbutton2:showBackground", "statusColors", "statusPosition", "frameLevel", "font-noOffset"},
         ["healthText"] = {"|cffff7727"..L["MODERATE CPU USAGE"], "enabled", "healthFormat", "position", "frameLevel", "font-noOffset"},
@@ -2180,7 +2188,7 @@ elseif Cell.isCata or Cell.isWrath then
     }
 elseif Cell.isVanilla or Cell.isTBC then
     indicatorSettings = {
-        ["nameText"] = {"enabled", "color-class", "textWidth", "checkbutton:showGroupNumber", "vehicleNamePosition", "position", "frameLevel", "font-noOffset"},
+        ["nameText"] = {"enabled", "color-class", "textWidth", "nameDisplay", "vehicleNamePosition", "position", "frameLevel", "font-noOffset"},
         ["levelText"] = {"enabled", "levelFormat", "color", "position", "frameLevel", "font-noOffset"},
         ["statusText"] = {"enabled", "checkbutton:showTimer", "checkbutton2:showBackground", "statusColors", "statusPosition", "frameLevel", "font-noOffset"},
         ["healthText"] = {"|cffff7727"..L["MODERATE CPU USAGE"], "enabled", "healthFormat", "position", "frameLevel", "font-noOffset"},
@@ -2231,6 +2239,8 @@ elseif Cell.isVanilla or Cell.isTBC then
         },
     }
 end
+
+indicatorSettings["classIcon"] = {"enabled", "size", "alpha", "position", "frameLevel"}
 
 local wsDiagPrinted = false
 
@@ -2987,6 +2997,13 @@ local function ShowIndicatorSettings(id)
             w:SetFunc(function(value)
                 indicatorTable["orientation"] = value
                 Cell.Fire("UpdateIndicators", notifiedLayout, indicatorName, "orientation", value)
+            end)
+
+        elseif currentSetting == "nameDisplay" then
+            w:SetDBValue(indicatorTable["nameDisplay"] or (indicatorTable["showGroupNumber"] and "group_name" or "name"))
+            w:SetFunc(function(value)
+                indicatorTable["nameDisplay"] = value
+                Cell.Fire("UpdateIndicators", notifiedLayout, indicatorName, "nameDisplay", value)
             end)
 
         -- nameFormat (Forever only: Full / First Only / Last Only)

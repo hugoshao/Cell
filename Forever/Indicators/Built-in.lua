@@ -1836,22 +1836,23 @@ function I.CreateNameText(parent)
             end
         end
 
-        local currentNameText = nameText.name:GetText()
-        if currentNameText and F.IsValueNonSecret(currentNameText) then
+        -- Keep the old checkbox working for layouts that have no display mode yet.
+        local mode = nameText.nameDisplay or (nameText.showGroupNumber and "group_name" or "name")
+        local group, position
+        if mode ~= "name" then
             if nameText.isPreview then
-                if nameText.showGroupNumber then
-                    nameText.name:SetText("|cffbbbbbb7-|r"..currentNameText)
-                end
+                group, position = 2, 3
             else
-                if IsInRaid() and nameText.showGroupNumber then
-                    local raidIndex = UnitInRaid(F.BD(parent).states.unit)
-                    if raidIndex then
-                        local subgroup = select(3, GetRaidRosterInfo(raidIndex))
-                        -- nameText.name:SetText("|TInterface\\AddOns\\Cell\\Media\\Icons\\group"..subgroup..":0:0:0:-1:64:64:6:58:6:58|t"..nameText.name:GetText())
-                        nameText.name:SetText("|cffbbbbbb"..subgroup.."-|r"..currentNameText)
-                    end
-                end
+                group, position = F.GetRaidPosition(F.BD(parent).states.unit)
             end
+        end
+
+        local currentNameText = nameText.name:GetText()
+        if mode == "position" then
+            F.UpdateTextWidth(nameText.name, group and group.."-"..position or "", nameText.width, F.BD(parent).widgets.healthBar)
+        elseif group and currentNameText and F.IsValueNonSecret(currentNameText) then
+            local prefix = mode == "position_name" and group.."-"..position or group
+            nameText.name:SetText("|cffbbbbbb"..prefix.."-|r"..currentNameText)
         end
 
         local width, height = F.GetWidth(nameText.name), F.GetHeight(nameText.name)
@@ -1866,7 +1867,8 @@ function I.CreateNameText(parent)
     end
 
     function nameText:UpdateVehicleName()
-        F.UpdateTextWidth(nameText.vehicle, nameText.isPreview and L["vehicle name"] or UnitName(F.BD(parent).states.displayedUnit), nameText.width, F.BD(parent).widgets.healthBar)
+        local name = nameText.isPreview and L["vehicle name"] or UnitName(F.BD(parent).states.displayedUnit)
+        F.UpdateTextWidth(nameText.vehicle, nameText.nameDisplay == "position" and "" or name, nameText.width, F.BD(parent).widgets.healthBar)
     end
 
     function nameText:UpdateVehicleNamePosition(pTable)
@@ -1900,7 +1902,7 @@ function I.CreateNameText(parent)
         nameText:UpdateName()
 
         if F.BD(parent).states.inVehicle or nameText.isPreview then
-            F.UpdateTextWidth(nameText.vehicle, nameText.isPreview and L["Vehicle Name"] or UnitName(F.BD(parent).states.displayedUnit), width, F.BD(parent).widgets.healthBar)
+            nameText:UpdateVehicleName()
         end
     end
 
@@ -1919,6 +1921,14 @@ function I.CreateNameText(parent)
     function nameText:ShowGroupNumber(show)
         nameText.showGroupNumber = show
         nameText:UpdateName()
+    end
+
+    function nameText:SetNameDisplay(mode)
+        nameText.nameDisplay = mode
+        nameText:UpdateName()
+        if F.BD(parent).states.inVehicle or nameText.isPreview then
+            nameText:UpdateVehicleName()
+        end
     end
 
     -- Forever only: "full" (or nil) = First Surname, "first" = First only, "last" = Surname only.
@@ -2879,6 +2889,29 @@ function I.CreateRoleIcon(parent)
     roleIcon.SetRoleTexture = RoleIcon_SetRoleTexture
     roleIcon.HideDamager = RoleIcon_HideDamager
     roleIcon.UpdatePixelPerfect = RoleIcon_UpdatePixelPerfect
+end
+
+-------------------------------------------------
+-- class icon
+-------------------------------------------------
+function I.CreateClassIcon(parent)
+    local classIcon = CreateFrame("Frame", parent:GetName().."ClassIcon", F.BD(parent).widgets.indicatorFrame)
+    F.BD(parent).indicators.classIcon = classIcon
+    classIcon:Hide()
+
+    classIcon.tex = classIcon:CreateTexture(nil, "ARTWORK")
+    classIcon.tex:SetAllPoints()
+
+    function classIcon:SetClass(class)
+        if class and F.IsValueNonSecret(class) then
+            classIcon.tex:SetAtlas("classicon-"..strlower(class))
+            classIcon:Show()
+        else
+            classIcon:Hide()
+        end
+    end
+
+    classIcon.UpdatePixelPerfect = RoleIcon_UpdatePixelPerfect
 end
 
 -------------------------------------------------

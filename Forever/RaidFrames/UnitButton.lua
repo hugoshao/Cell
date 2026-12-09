@@ -668,6 +668,9 @@ local function HandleIndicators(b, deadline)
         if type(t["showGroupNumber"]) == "boolean" then
             indicator:ShowGroupNumber(t["showGroupNumber"])
         end
+        if indicator.SetNameDisplay then
+            indicator:SetNameDisplay(t["nameDisplay"])
+        end
         -- update nameFormat (Forever: Full / First Only / Last Only)
         if t["nameFormat"] and indicator.SetNameFormat then
             indicator:SetNameFormat(t["nameFormat"])
@@ -739,6 +742,8 @@ local function HandleIndicators(b, deadline)
             else
                 indicator:Hide()
             end
+        elseif t["indicatorName"] == "classIcon" then
+            B.UpdateClassIcon(b)
         elseif t["indicatorName"] == "powerText" then
             local showFn = Cell._shouldShowPowerText or ShouldShowPowerText
             BD(b)._shouldShowPowerText = showFn and showFn(b)
@@ -1184,6 +1189,8 @@ local function UpdateIndicators(layout, indicatorName, setting, value, value2)
                 I.EnableTargetedSpells(value)
             elseif indicatorName == "actions" then
                 I.EnableActions(value)
+            elseif indicatorName == "classIcon" then
+                F.IterateAllUnitButtons(B.UpdateClassIcon, true)
             elseif indicatorName == "roleIcon" then
                 F.IterateAllUnitButtons(function(b)
                     UnitButton_UpdateRole(b)
@@ -1402,6 +1409,10 @@ local function UpdateIndicators(layout, indicatorName, setting, value, value2)
             F.IterateAllUnitButtons(function(b)
                 local indicator = BD(b).indicators[indicatorName]
                 indicator:SetOrientation(value)
+            end, true)
+        elseif setting == "nameDisplay" then
+            F.IterateAllUnitButtons(function(b)
+                BD(b).indicators.nameText:SetNameDisplay(value)
             end, true)
         elseif setting == "nameFormat" then
             F.IterateAllUnitButtons(function(b)
@@ -4374,6 +4385,7 @@ local function UnitButton_UpdateName(self)
     BD(self).states.isPlayer = UnitIsPlayer(unit)
 
     BD(self).indicators.nameText:UpdateName()
+    B.UpdateClassIcon(self)
 
     -- UnitName() can be empty right after login/reload, retry until it resolves
     local name = BD(self).states.name
@@ -6345,6 +6357,15 @@ B.UpdateAuras = UnitButton_UpdateAuras
 B.UpdateName = UnitButton_UpdateName
 B.UpdateLevel = UnitButton_UpdateLevel
 
+function B.UpdateClassIcon(button)
+    local unit = BD(button).states.unit
+    local class
+    if enabledIndicators["classIcon"] and unit and F.IsKnownTrue(UnitIsPlayer(unit)) then
+        class = F.ResolveUnitClassFile(unit)
+    end
+    BD(button).indicators.classIcon:SetClass(class)
+end
+
 -- party member names can arrive late after login/reload, so redraw them
 do
     local nameRefreshFrame = CreateFrame("Frame")
@@ -6734,6 +6755,7 @@ function CellUnitButton_OnLoad(button)
     I.CreatePowerText(button)
     I.CreateStatusIcon(button)
     I.CreateRoleIcon(button)
+    I.CreateClassIcon(button)
     I.CreateLeaderIcon(button)
     I.CreateCombatIcon(button)
     I.CreateReadyCheckIcon(button)

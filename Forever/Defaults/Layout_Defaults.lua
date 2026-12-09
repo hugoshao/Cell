@@ -1,7 +1,7 @@
 local addonName, Cell = ...
 
 -- number of built-in indicators
-Cell.defaults.builtIns = 35
+Cell.defaults.builtIns = 36
 
 Cell.defaults.indicatorIndices = {
     ["nameText"] = 1,
@@ -39,6 +39,7 @@ Cell.defaults.indicatorIndices = {
     ["missingBuffs"] = 33,
     ["pingIcon"] = 34,
     ["weakenedSoul"] = 35,
+    ["classIcon"] = 36,
 }
 
 Cell.defaults.layout = {
@@ -618,6 +619,16 @@ Cell.defaults.layout = {
             ["size"] = {18, 18},
         }, -- 34
         Cell.iFuncs.GetDefaultWeakenedSoulIndicator(), -- 35: weakenedSoul (built-in, disabled by default)
+        {
+            ["name"] = "Class Icon",
+            ["indicatorName"] = "classIcon",
+            ["type"] = "built-in",
+            ["enabled"] = false,
+            ["position"] = {"LEFT", "healthBar", "LEFT", 2, 0},
+            ["frameLevel"] = 1,
+            ["size"] = {12, 12},
+            ["alpha"] = 1,
+        }, -- 36
     },
 }
 
