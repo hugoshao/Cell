@@ -2580,7 +2580,10 @@ end
 
 -- spreads the restyle over a few buttons per frame to avoid tripping
 -- WoW's "script ran too long" limit on a full raid
+local syncGeneration = 0
 local function ChunkedSyncAllButtons()
+    syncGeneration = syncGeneration + 1
+    local generation = syncGeneration
     local queue = {}
     local queued = {}
     F.IterateAllUnitButtons(function(b)
@@ -2592,11 +2595,14 @@ local function ChunkedSyncAllButtons()
     if #queue == 0 then return end
     local idx = 1
     local function step()
+        if generation ~= syncGeneration then return end
         local budget = 4
+        local deadline = debugprofilestop() + 2
         while budget > 0 and idx <= #queue do
             SyncButton(queue[idx], true)
             idx = idx + 1
             budget = budget - 1
+            if debugprofilestop() >= deadline then break end
         end
         if idx <= #queue then
             C_Timer.After(0, step)
@@ -2629,7 +2635,8 @@ local durationBarBumpTimer
 local colorsBumpTimer
 
 if SUPPORTED then
-    Cell.RegisterCallback("UpdateIndicators", "CustomAuraDisplay_UpdateIndicators", function(layout, indicatorName, setting, value)
+    Cell.RegisterCallback("UpdateIndicators", "CustomAuraDisplay_UpdateIndicators", function(layout, indicatorName, setting, value, reason)
+        if reason == "switch" then return end -- UpdateLayout already queues this refresh.
         if not layout or not indicatorName or not tostring(indicatorName):find("^indicator") then
             if not layout or not indicatorName then
                 C_Timer.After(0, I.RefreshAllCustomAuraDisplays)

@@ -263,7 +263,8 @@ function F.UpdateLayout(layoutGroupType)
         --! 第三位 "switch" 告诉订阅者：这是组队/退组/切档，不是玩家在改布局。
         --! 订阅者据此做幂等判断（同布局名直接返回），省掉整套重铺。
         Cell.Fire("UpdateLayout", layout, nil, "switch")
-        Cell.Fire("UpdateIndicators")
+        -- Aura displays already refresh from UpdateLayout above.
+        Cell.Fire("UpdateIndicators", nil, nil, nil, nil, "switch")
     end
 end
 

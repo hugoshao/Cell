@@ -2076,8 +2076,11 @@ function I.UpdateCombatAuraDisplays(unitButton)
     SyncButton(unitButton, true)
 end
 
+local syncGeneration = 0
 function I.RefreshAllCombatAuraDisplays()
     if not SUPPORTED then return end
+    syncGeneration = syncGeneration + 1
+    local generation = syncGeneration
     InvalidateCombatSpellMaps()
     RefreshCachedLayouts()
     local queue = {}
@@ -2091,11 +2094,14 @@ function I.RefreshAllCombatAuraDisplays()
     if #queue == 0 then return end
     local idx = 1
     local function step()
+        if generation ~= syncGeneration then return end
         local budget = 4
+        local deadline = debugprofilestop() + 2
         while budget > 0 and idx <= #queue do
             SyncButton(queue[idx], true)
             idx = idx + 1
             budget = budget - 1
+            if debugprofilestop() >= deadline then break end
         end
         if idx <= #queue then
             C_Timer.After(0, step)
@@ -2141,7 +2147,8 @@ function I.DisableAllCombatAuraDisplays(indicatorName)
 end
 
 if SUPPORTED then
-    Cell.RegisterCallback("UpdateIndicators", "CombatAuraDisplay_UpdateIndicators", function(_, indicatorName, setting, value)
+    Cell.RegisterCallback("UpdateIndicators", "CombatAuraDisplay_UpdateIndicators", function(_, indicatorName, setting, value, reason)
+        if reason == "switch" then return end -- UpdateLayout already queues this refresh.
         InvalidateCombatSpellMaps()
         if setting == "enabled" and value == false and indicatorName then
             I.DisableAllCombatAuraDisplays(indicatorName)
